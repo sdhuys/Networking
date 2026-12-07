@@ -150,6 +150,26 @@ static bool tcp_seg_acceptable(uint32_t seq, uint32_t len, uint32_t rcv_nxt, uin
 	       || (tcp_seq_after_eq(end, rcv_nxt) && tcp_seq_before(end, rcv_nxt + wnd));
 }
 
+static bool tcp_send_ratelimited_ack(struct pkt *p,
+				     struct tcp_ipv4_conn *conn,
+				     struct tcp_deferred_work *out_d,
+				     bool exempt)
+{
+	// rare case where final ACK to close connection arrived while we had zero window
+	// OR connection was already marked closed but deferred unhashing didn't happen yet
+	// => no ACK should go out
+	if (!tcp_conn_alive(conn))
+		return false;
+
+	uint64_t now = now_ms();
+	if (exempt || now - conn->last_oow_ack_ms >= TCP_OOW_ACK_RATELIMIT_MS) {
+		tcp_create_ack_reply(p, conn, out_d);
+		conn->last_oow_ack_ms = now;
+		return true;
+	}
+	return false;
+}
+
 static pkt_result tcp_process_ack(struct pkt *p,
 				  struct tcp_segment *seg,
 				  struct tcp_ipv4_conn *conn,
@@ -339,8 +359,9 @@ static pkt_result tcp_process_ack(struct pkt *p,
 
 	} else if (tcp_seq_after(seg_ack, snd_next)) {
 		// ACK out of sync, send challenge ACK
-		tcp_create_ack_reply(p, conn, out_d);
-		return TCP_ACK_OUT_OF_SYNC;
+		return tcp_send_ratelimited_ack(p, conn, out_d, false)
+			   ? TCP_ACK_OUT_OF_SYNC
+			   : TCP_CHALLENGE_ACK_SUPPRESSED;
 	}
 	return TCP_ACK_PROCESSED;
 }
@@ -390,26 +411,15 @@ pkt_result process_tcp_segment(struct pkt *p,
 		if (conn->state == TIME_WAIT && flags & TCP_FIN)
 			start_timer(tmgr, conn->time_wait_timer, TCP_TIMEWAIT_MS);
 
-		// rare case where final ACK to close connection arrived while we had zero window
-		// OR connection was already marked closed but deferred unhashing didn't happen yet
-		// => no ACK should go out
-		if (!tcp_conn_alive(conn))
-			return TCP_SEG_OUT_OF_WNDW_RANGE;
-
 		// rate limit ACKS sent on unacceptable segments, prevents attacker spam resulting
 		// in high traffic & ACK loops on desyncd peers.
 		// exemptions: zero-window probe
 		// replies and TIME_WAIT FIN replies, the peer relies on them
 		bool exempt = scaled_rcv_wnd == 0
 			      || (conn->state == TIME_WAIT && (flags & TCP_FIN));
-		uint64_t now = now_ms();
-		if (exempt || now - conn->last_oow_ack_ms >= TCP_OOW_ACK_RATELIMIT_MS) {
-			tcp_create_ack_reply(p, conn, out_d); // ACK every rejected segment (except
-							      // RST)
-			conn->last_oow_ack_ms = now;
-			return TCP_SEG_OUT_WNDW_RNG_ACK_SNT;
-		}
-		return TCP_SEG_OUT_OF_WNDW_RANGE;
+		return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
+			   ? TCP_SEG_OUT_WNDW_RNG_ACK_SNT
+			   : TCP_SEG_OUT_OF_WNDW_RANGE;
 	}
 
 	// RST processing
@@ -420,8 +430,9 @@ pkt_result process_tcp_segment(struct pkt *p,
 		}
 		// per RFC 5961
 		if (conn->state != SYN_SENT) {
-			tcp_create_ack_reply(p, conn, out_d);
-			return INC_RST_CHALL_ACK_SENT;
+			return tcp_send_ratelimited_ack(p, conn, out_d, false)
+				   ? INC_RST_CHALL_ACK_SENT
+				   : TCP_CHALLENGE_ACK_SUPPRESSED;
 		}
 		return INVALID_RST_DROPPED;
 	}
@@ -461,12 +472,11 @@ pkt_result process_tcp_segment(struct pkt *p,
 			// else (SYN-ACK) => fallthrough to ACK processing below to finalise
 			// handshake
 
-		} else if (conn->state >= ESTABLISHED) {
-			// unexpected SYN in established session
-			tcp_build_rst_reply(p, seg);
-			out_d->pkt_snd_now = p;
-			out_d->abort = true;
-			return RST_UNEXPECTED_SYN;
+		} else {
+			// unexpected SYN in already synchronised session
+			return tcp_send_ratelimited_ack(p, conn, out_d, false)
+				   ? SYN_CHALL_ACK_SENT
+				   : TCP_CHALLENGE_ACK_SUPPRESSED;
 		}
 	}
 

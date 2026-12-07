@@ -249,6 +249,46 @@ TEST_F(Close, InWindowRstGetsChallengeAck)
 	EXPECT_EQ(info(c).state, TH_ESTABLISHED) << "the connection must survive";
 }
 
+// Finding 22: an in-window SYN on a synchronized connection gets a challenge ACK
+// (RFC 5961 4.2), not a reset.
+TEST_F(Close, InWindowSynGetsChallengeAck)
+{
+	TcpSegment s = seg_for(c, SYN);
+	s.seq = c.peer_nxt + 10;
+	inject(s);
+	TcpSegment a = next_out("challenge ACK");
+	EXPECT_EQ(a.flags, ACK) << a.describe();
+	EXPECT_EQ(a.ack, c.peer_nxt);
+	EXPECT_EQ(info(c).state, TH_ESTABLISHED) << "the connection must survive";
+}
+
+TEST_F(Close, InWindowSynChallengeAckIsRateLimited)
+{
+	TcpSegment s = seg_for(c, SYN);
+	s.seq = c.peer_nxt + 10;
+	inject(s);
+	next_out("first challenge ACK");
+	inject(s);
+	expect_nothing_out("second SYN within the rate limit gets no ACK");
+	advance(500);
+	inject(s);
+	TcpSegment a = next_out("challenge ACK after the limit expires");
+	EXPECT_EQ(a.flags, ACK);
+	EXPECT_EQ(info(c).state, TH_ESTABLISHED);
+}
+
+TEST_F(Close, InWindowSynWithDataIsDropped)
+{
+	uint32_t before = info(c).rcv_nxt;
+	TcpSegment s = seg_for(c, SYN);
+	s.seq = c.peer_nxt; // at rcv_nxt, so the payload would be in order
+	s.payload = pattern(100);
+	inject(s);
+	next_out("challenge ACK");
+	EXPECT_EQ(info(c).rcv_nxt, before) << "the SYN's data must not be accepted";
+	EXPECT_EQ(info(c).state, TH_ESTABLISHED);
+}
+
 TEST_F(Close, OutOfWindowRstIsIgnored)
 {
 	TcpSegment r = seg_for(c, RST);

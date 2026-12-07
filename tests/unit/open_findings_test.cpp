@@ -20,21 +20,6 @@ class OpenFinding : public StackTest
 	}
 };
 
-// Finding 22: an in-window SYN on a synchronized connection gets a challenge ACK
-// (RFC 5961 4.2), not a reset.
-// On main this test currently CRASHES the whole binary: the RST_UNEXPECTED_SYN branch in
-// process_tcp_segment hands p to out_d->pkt_snd_now without retain_pkt, so the packet is
-// released twice and release_pkt's assert fires. Run it on its own.
-TEST_F(OpenFinding, DISABLED_F22_InWindowSynGetsChallengeAck)
-{
-	TcpSegment s = seg_for(c, SYN);
-	s.seq = c.peer_nxt + 10;
-	inject(s);
-	TcpSegment a = next_out("challenge ACK");
-	EXPECT_EQ(a.flags, ACK) << a.describe();
-	EXPECT_EQ(info(c).state, TH_ESTABLISHED);
-}
-
 // Finding 23: TSecr must echo the most recent TSval from the peer (RFC 7323 4.3).
 TEST_F(OpenFinding, DISABLED_F23_TimestampsEchoTheLatestPeerValue)
 {
