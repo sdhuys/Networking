@@ -128,6 +128,15 @@ static inline void sndbuf_insert_ghost_byte(struct byte_snd_buffer *b, uint8_t f
 						     .flags = flag};
 }
 
+static inline size_t get_sacked_bytes_count(struct byte_snd_buffer *buff)
+{
+	size_t r = 0;
+	for (size_t i = 0; i < buff->sack_blocks_count; i++) {
+		r += buff->sack_blocks[i].end_seq - buff->sack_blocks[i].start_seq;
+	}
+	return r;
+}
+
 // snd buff always only in order data
 static inline size_t sndbuff_available_space(struct byte_snd_buffer *buff)
 {

@@ -141,3 +141,4 @@ build/
 build-*/
 testing_files/
 interop-logs/
+.cache/
