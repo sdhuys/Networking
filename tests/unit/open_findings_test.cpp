@@ -3,7 +3,7 @@
 // Run them with:   ./unit_tests --gtest_also_run_disabled_tests --gtest_filter='OpenFinding*'
 // When one passes, move it to the suite it belongs to (without the DISABLED_ prefix) so it
 // guards against regressions. Fixed and moved so far: 20, 21, 26, 30 (window_test.cpp,
-// network_test.cpp).
+// network_test.cpp), 23 (timestamps_test.cpp).
 
 #include "stack_fixture.hpp"
 
@@ -19,22 +19,6 @@ class OpenFinding : public StackTest
 		c = open_passive(l, 9000, 44000);
 	}
 };
-
-// Finding 23: TSecr must echo the most recent TSval from the peer (RFC 7323 4.3).
-TEST_F(OpenFinding, DISABLED_F23_TimestampsEchoTheLatestPeerValue)
-{
-	ASSERT_TRUE(c.ts);
-	TcpSegment s = seg_for(c, ACK | PSH);
-	s.payload = pattern(100);
-	s.opts.ts->first = 777777;
-	inject(s);
-	c.peer_nxt += 100;
-	advance(500);
-	TcpSegment a = next_out("ACK");
-	ASSERT_TRUE(a.opts.ts.has_value());
-	EXPECT_EQ(a.opts.ts->second, 777777u);
-	app_read(c, 100);
-}
 
 // Finding 24: the RTO must come from measured RTT (RFC 6298), not stay at 1 s.
 TEST_F(OpenFinding, DISABLED_F24_RtoFollowsMeasuredRtt)
