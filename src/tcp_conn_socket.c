@@ -422,6 +422,13 @@ pkt_result process_tcp_segment(struct pkt *p,
 			   : TCP_SEG_OUT_OF_WNDW_RANGE;
 	}
 
+	// update ts_recent only from the segment our last ACK was waiting for
+	// (ts values also uint32, same wraparound logic as seq values)
+	if (conn->ts_enabled && seg->options->ts_present && !(flags & TCP_RST)
+	    && tcp_seq_after_eq(seg->options->tsval, conn->ts_recent)
+	    && tcp_seq_before_eq(seg_seq, conn->last_ack_sent))
+		conn->ts_recent = seg->options->tsval;
+
 	// RST processing
 	if (flags & TCP_RST) {
 		if (seg_seq == rcv_next) {
@@ -444,8 +451,10 @@ pkt_result process_tcp_segment(struct pkt *p,
 		if (conn->state == SYN_SENT) {
 			// init connection
 			conn->irs = seg_seq;
-			conn->rcv_buffer.rcv_nxt = seg_seq + 1;
+			tcp_init_rcv_nxt(conn, seg_seq);
 			conn->ts_enabled = seg->options->ts_present;
+			if (conn->ts_enabled)
+				conn->ts_recent = seg->options->tsval;
 			conn->sack_enabled = seg->options->sack_permitted;
 			conn->snd_mss = tcp_effective_snd_mss(seg->options->mss_present,
 							      seg->options->mss,
@@ -818,6 +827,7 @@ void server_init_tcp_connection(struct tcp_ipv4_conn *conn, struct tcp_segment *
 	uint32_t iss = generate_random_iss();
 	conn->iss = iss;
 	conn->irs = ntohl(seg->header->seq_num);
+	tcp_init_rcv_nxt(conn, conn->irs);
 	conn->rcv_buffer.rcv_nxt = conn->irs + 1; // drop any data in the SYN, peer will resend
 	conn->snd_buffer.snd_nxt = iss;
 	conn->snd_buffer.snd_una = iss;
@@ -899,7 +909,7 @@ void tcp_init_packet_addresses(struct pkt *pkt, struct tcp_ipv4_conn *conn)
 	memcpy(pkt->dest_ip, conn->extern_addr, IPV4_ADDR_LEN);
 }
 
-// write addressing + tcp seq, window and timestamp echo
+// write addressing + tcp seq, window and timestamp echo (+ write conn->last_ack_sent)
 // tcp conn state must already reflect state after last incoming segment
 // does not set pkt offset or tcp data offset
 // pure ack send call or data send call must add relevant options, flags and set
@@ -910,6 +920,8 @@ void write_pkt_tcp_general_metadata(struct tcp_ipv4_conn *conn, struct pkt *p)
 	p->tcp_seq = conn->snd_buffer.retransmit ? conn->snd_buffer.snd_una
 						 : conn->snd_buffer.snd_nxt;
 	p->tcp_ack = conn->rcv_buffer.rcv_nxt;
+	conn->last_ack_sent = p->tcp_ack;
+
 	p->rcv_window = conn->rcv_buffer.rcv_wnd;
 	p->route = conn->route;
 	p->protocol = P_TCP;

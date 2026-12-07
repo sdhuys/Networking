@@ -75,8 +75,9 @@ struct tcp_ipv4_conn {
 			  // option len if enabled)
 
 	// features & options
-	uint32_t ts_recent;   // the last TSval received from peer (to echo back in TSecr)
-	uint32_t ts_last_ack; // the last TSecr we received (to validate ACKs)
+	uint32_t ts_recent;	// the last TSval received from peer (to echo back in TSecr)
+	uint32_t last_ack_sent; // ACK of the last segment we sent (RFC 7323 Last.ACK.sent)
+				// always initialised together with rcv_buff->snd_next
 	// RTT Estimation (RFC 6298)
 	uint32_t srtt;	 // Smoothed Round-Trip Time (in microseconds or ticks)
 	uint32_t rttvar; // RTT Variation (mean deviation)
@@ -205,6 +206,14 @@ static inline bool tcp_conn_alive(struct tcp_ipv4_conn *conn)
 static inline bool tcp_conn_is_aborted(struct tcp_ipv4_conn *conn)
 {
 	return conn->aborted;
+}
+
+// also sets last_ack_sent to make sure we always have correct initial comparison value for
+// ts_recent checks
+static inline void tcp_init_rcv_nxt(struct tcp_ipv4_conn *conn, uint32_t irs)
+{
+	conn->rcv_buffer.rcv_nxt = irs + 1;
+	conn->last_ack_sent = conn->rcv_buffer.rcv_nxt;
 }
 
 ssize_t tcp_write_to_snd_buff(struct stack *stack, void *sock, struct send_request *req);
