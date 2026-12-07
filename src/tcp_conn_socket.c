@@ -1227,7 +1227,7 @@ struct pkt *tcp_try_get_pkt(void *s)
 		tcp_unlock_conn(conn);
 		return NULL;
 	}
-	uint32_t peer_wndw;
+	uint32_t peer_wndw = 0;
 	uint32_t usable_wndw = conn->state == SYN_SENT ? 1 : usable_window(conn, &peer_wndw);
 	printf("WINDOW = %d \n", usable_wndw);
 	if (usable_wndw == 0) {
