@@ -117,3 +117,31 @@ TEST_F(Cookies, AckWithWrongCookieCreatesNothing)
 	EXPECT_FALSE(exists(c));
 	drain_out();
 }
+
+TEST_F(Cookies, DataOnACookieSynIsNotAckedAndArrivesWhenResent)
+{
+	fill_half_open();
+	PeerConn c;
+	c.stack_port = 9000;
+	c.peer_port = 30010;
+	c.peer_iss = c.peer_nxt = 900000;
+	TcpSegment syn = seg_for(c, SYN);
+	syn.opts = linux_syn_options();
+	syn.payload = pattern(50);
+	inject(syn);
+	c.peer_nxt += 1;
+	TcpSegment sa = next_out("cookie SYN-ACK");
+	ASSERT_EQ(sa.ack, c.peer_nxt) << "the cookie SYN-ACK acknowledges the SYN's data";
+
+	c.stack_iss = sa.seq;
+	c.stack_nxt = sa.seq + 1;
+	c.ts = false; // a cookie SYN-ACK carries no timestamps
+	peer_send(c, ACK);
+	ASSERT_EQ(info(c).state, TH_ESTABLISHED);
+	auto fd = call_with_timeout<int>([this] { return th_accept(st, l); }, 2000);
+	ASSERT_TRUE(fd.has_value());
+	c.fd = *fd;
+
+	peer_send(c, ACK | PSH, pattern(50, 1));
+	EXPECT_EQ(app_read(c, 50), pattern(50, 1));
+}

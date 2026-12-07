@@ -340,3 +340,28 @@ TEST_F(Handshake, AcceptQueueFullDropsNewSyns)
 	expect_nothing_out("the accept queue is full: drop the SYN, the peer retries");
 	EXPECT_FALSE(exists(extra));
 }
+
+TEST_F(Handshake, DataOnSynIsNotAckedAndArrivesWhenResent)
+{
+	int l = listen(9000);
+	PeerConn n;
+	n.stack_port = 9000;
+	n.peer_port = 44100;
+	n.peer_iss = n.peer_nxt = 1;
+	TcpSegment syn = seg_for(n, SYN);
+	syn.payload = pattern(50);
+	inject(syn);
+	n.peer_nxt += 1; // only the SYN: the data was not acknowledged
+	TcpSegment sa = next_out("SYN-ACK");
+	ASSERT_EQ(sa.ack, n.peer_nxt) << "the SYN-ACK acknowledges data the stack threw away";
+
+	n.stack_iss = sa.seq;
+	n.stack_nxt = sa.seq + 1;
+	peer_send(n, ACK);
+	auto fd = call_with_timeout<int>([this, l] { return th_accept(st, l); }, 2000);
+	ASSERT_TRUE(fd.has_value());
+	n.fd = *fd;
+
+	peer_send(n, ACK | PSH, pattern(50)); // the peer resends it as ordinary data
+	EXPECT_EQ(app_read(n, 50), pattern(50));
+}

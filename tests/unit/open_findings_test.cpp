@@ -51,30 +51,6 @@ TEST_F(OpenFinding, DISABLED_F24_RtoFollowsMeasuredRtt)
 	EXPECT_GE(info(c).rto_ms, 200u);
 }
 
-// Finding 28: data on a SYN is acknowledged, so it must also be delivered.
-TEST_F(OpenFinding, DISABLED_F28_DataOnSynIsDelivered)
-{
-	PeerConn n;
-	n.stack_port = 9000;
-	n.peer_port = 44100;
-	n.peer_nxt = 1;
-	TcpSegment syn = seg_for(n, SYN);
-	syn.payload = pattern(50);
-	inject(syn);
-	n.peer_nxt += 51;
-	TcpSegment sa = next_out("SYN-ACK");
-	if (sa.ack == 52u) { // the data was acknowledged
-		n.stack_nxt = sa.seq + 1;
-		peer_send(n, ACK);
-		auto fd = call_with_timeout<int>([this] { return th_accept(st, l); }, 2000);
-		ASSERT_TRUE(fd.has_value());
-		n.fd = *fd;
-		EXPECT_EQ(app_read(n, 50), pattern(50));
-	} else {
-		EXPECT_EQ(sa.ack, 2u) << "if the data isn't stored it must not be acknowledged";
-	}
-}
-
 // Finding 32: FIN_WAIT_2 must not last forever if the peer never sends its FIN.
 TEST_F(OpenFinding, DISABLED_F32_FinWait2TimesOut)
 {
