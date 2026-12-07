@@ -180,7 +180,7 @@ pkt_result tcp_fast_reply_syn_cookie(struct tcp_ipv4_listener *listener,
 
 	init_reply_packet_from_incoming(packet, seg);
 	packet->tcp_flags = TCP_SYN | TCP_ACK;
-	packet->tcp_ack = incoming_seq + seg_seq_len(seg);
+	packet->tcp_ack = incoming_seq + 1; // drop data in SYN, peer will resend
 	packet->rcv_window = 0xFFFF;
 
 	// options: MSS and SACK encoded in cookie, can be used
