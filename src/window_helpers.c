@@ -91,19 +91,14 @@ uint32_t usable_window(struct tcp_ipv4_conn *conn, uint32_t *peer_wnd_out)
 	// ignore potential zero window for retransmissions
 	if (sb->retransmit)
 		return conn->snd_mss;
-	uint32_t total_allowed = (peer_wnd < sb->cwnd) ? peer_wnd : sb->cwnd;
-	printf("USABLE WINDOW: peer window: %u vs cong window: %u \n", peer_wnd, sb->cwnd);
+
 	uint32_t sent_unacked = sb->snd_nxt - sb->snd_una;
 	uint32_t sacked = get_sacked_bytes_count(sb);
-	printf("SENT UNA: %d, SND NXT: %d, AMOUNT UNACKED:: %d \n",
-	       sb->snd_nxt,
-	       sb->snd_una,
-	       sb->snd_nxt - sb->snd_una);
+
 	// pipe
 	uint32_t effective_in_flight = (sent_unacked > sacked) ? (sent_unacked - sacked) : 0;
-	printf("PIPE: %u \n\n", effective_in_flight);
-	if (total_allowed > effective_in_flight)
-		return total_allowed - effective_in_flight;
 
-	return 0;
+	uint32_t wnd_room = sb->snd_wnd > sent_unacked ? sb->snd_wnd - sent_unacked : 0;
+	uint32_t cwnd_room = sb->cwnd > effective_in_flight ? sb->cwnd - effective_in_flight : 0;
+	return wnd_room < cwnd_room ? wnd_room : cwnd_room;
 }
