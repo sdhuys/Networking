@@ -77,7 +77,7 @@ struct tcp_ipv4_conn {
 	// features & options
 	uint32_t ts_recent;	// the last TSval received from peer (to echo back in TSecr)
 	uint32_t last_ack_sent; // ACK of the last segment we sent (RFC 7323 Last.ACK.sent)
-				// always initialised together with rcv_buff->snd_next
+				// always initialised together with rcv_buff->rcv_next
 	// RTT Estimation (RFC 6298)
 	uint32_t srtt;	 // Smoothed Round-Trip Time (in microseconds or ticks)
 	uint32_t rttvar; // RTT Variation (mean deviation)

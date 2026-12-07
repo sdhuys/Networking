@@ -827,8 +827,7 @@ void server_init_tcp_connection(struct tcp_ipv4_conn *conn, struct tcp_segment *
 	uint32_t iss = generate_random_iss();
 	conn->iss = iss;
 	conn->irs = ntohl(seg->header->seq_num);
-	tcp_init_rcv_nxt(conn, conn->irs);
-	conn->rcv_buffer.rcv_nxt = conn->irs + 1; // drop any data in the SYN, peer will resend
+	tcp_init_rcv_nxt(conn, conn->irs); // drop any data in the SYN, peer will resend
 	conn->snd_buffer.snd_nxt = iss;
 	conn->snd_buffer.snd_una = iss;
 	tcp_init_snd_wnd(conn, seg, iss);
