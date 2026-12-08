@@ -7,7 +7,6 @@
 #include <stdint.h>
 
 #define TCP_LSTNR_BACKLOG_DEFAULT 128
-#define TCP_NO_COOKIE_SENT_TS 0xFF
 
 extern const struct socket_ops tcp_listener_ops;
 
@@ -24,8 +23,9 @@ struct tcp_ipv4_listener {
 
 	size_t half_open_limit;
 	atomic_uint half_open_count;
-	atomic_uint syn_cookie_ts; // (5 bit encoding of timestamp in 64 sec resolution), 0xFF ==
-				   // sentinel for no cookie sent
+	atomic_uint_least64_t last_cookie_block; // block number (now_s() >> 6) of the last cookie
+						 // sent, + 1 so that 0 means "never".
+
 	struct queue *ready_q;
 
 	atomic_uint ref_count;

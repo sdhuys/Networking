@@ -21,10 +21,18 @@
 #include <string.h>
 
 #define COOKIE_MSS_VAL_COUNT 4
+#define SYN_COOKIE_BLOCK_SHIFT 6  // time in 64-second blocks
+#define SYN_COOKIE_VALID_BLOCKS 3 // accepted in its own block and the 2 after (128-192 s)
+#define SYN_COOKIE_T_MASK 0x1F	  // the cookie carries 5 bits of the block number
 
 static const uint16_t mss_enc_table[] = {TCP_MSS_DEFAULT_FALLBACK, 1300, 1440, TCP_MSS_MAX};
 uint8_t mss_encode(uint16_t mss);
 uint16_t mss_decode(uint8_t enc);
+
+static inline uint64_t syn_cookie_block_now(void)
+{
+	return now_s() >> SYN_COOKIE_BLOCK_SHIFT;
+}
 
 uint32_t generate_syn_cookie_iss(struct tcp_ipv4_listener *listener,
 				 struct tcp_segment *seg,
@@ -34,19 +42,17 @@ uint32_t generate_syn_cookie_iss(struct tcp_ipv4_listener *listener,
 	mss = mss_encode(mss);
 	uint8_t mss_sack = (mss << 1) | seg->options->sack_permitted;
 
-	// time in 64 seconds resolution
-	uint64_t time = now_s() >> 6;
+	uint64_t block = syn_cookie_block_now();
 	uint32_t hash = hash_syncookie(
-	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, time);
-	// encoded in 5 bits
-	time &= 0x1F;
+	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, block);
 
-	// only store when new block of 64secs, avoid constant writes of same value during SYN
-	// floods
-	if (time != atomic_load_explicit(&listener->syn_cookie_ts, memory_order_relaxed))
-		atomic_store_explicit(&listener->syn_cookie_ts, time, memory_order_relaxed);
+	// remember when we last sent a cookie (+1: 0 means never)
+	// only store when new block, avoid constant writes of same value during SYN floods
+	uint64_t stamp = block + 1;
+	if (atomic_load_explicit(&listener->last_cookie_block, memory_order_relaxed) != stamp)
+		atomic_store_explicit(&listener->last_cookie_block, stamp, memory_order_relaxed);
 
-	uint32_t iss = time;
+	uint32_t iss = (uint32_t)(block & SYN_COOKIE_T_MASK);
 	iss = (iss << 3) | mss_sack;
 	iss = (iss << 24) | hash;
 	return iss;
@@ -90,17 +96,17 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 	uint32_t received_hash = cookie & 0x00FFFFFF;
 
 	// current time in 64-second resolution.
-	uint64_t now_t_full = now_s() >> 6;
-	// 5 bit encoding
-	uint8_t now_t_bits = (uint8_t)(now_t_full & 0x1F);
+	uint64_t now_t_full = syn_cookie_block_now();
+	// encoding
+	uint8_t now_t_bits = (uint8_t)(now_t_full & SYN_COOKIE_T_MASK);
 
 	// how many 64-second blocks have passed since the cookie was sent
 	// due to wraparound delta 1 could mean any multiple of 32 * 64 seconds have passed
 	// no way to filter out accidental very old connections (should be rare)
-	uint8_t delta_t = (now_t_bits - received_t_bits) & 0x1F;
+	uint8_t delta_t = (now_t_bits - received_t_bits) & SYN_COOKIE_T_MASK;
 
 	// allow a window of 128 seconds (+ rare wraparound windows)
-	if (delta_t >= 3)
+	if (delta_t >= SYN_COOKIE_VALID_BLOCKS)
 		return TCP_SYN_COOKIE_EXPIRED;
 
 	// reconstruct the original full timestamp used during generation.
@@ -177,4 +183,14 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 
 	tcp_release_conn(conn);
 	return SYN_COOKIE_CONN_CREATED;
+}
+
+// true if this listener sent a cookie recent enough to still be valid.
+bool syn_cookie_recently_sent(struct tcp_ipv4_listener *listener)
+{
+	uint64_t stamp = atomic_load_explicit(&listener->last_cookie_block, memory_order_relaxed);
+	if (stamp == 0)
+		return false;
+	// full block numbers: no wraparound, unlike the 5 bits inside a cookie
+	return syn_cookie_block_now() - (stamp - 1) < SYN_COOKIE_VALID_BLOCKS;
 }

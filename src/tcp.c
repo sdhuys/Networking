@@ -20,7 +20,6 @@
 #include "tcp_segment.h"
 #include "time_now.h"
 #include <arpa/inet.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -153,23 +152,20 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 		}
 
 		// if ACK, check for valid SYN cookie
-		if (header->flags & TCP_ACK && !(header->flags & TCP_RST)) {
-			unsigned int cookie_ts = atomic_load_explicit(&lstnr->syn_cookie_ts, memory_order_relaxed);
-			uint64_t now = now_s();
-			now >>= 6;
-			now &= 0x1F;
-			uint8_t d_time_blocks = (now - cookie_ts) & 0x1F;
-			
-			if (cookie_ts != TCP_NO_COOKIE_SENT_TS && d_time_blocks < 3) {
-				pkt_result r = syn_cookie_check_ack(lstnr, &seg, packet);
-				release_tcp_listener(lstnr);
-				if (r != SYN_COOKIE_CONN_CREATED) {
-					tcp_build_rst_reply(packet, &seg);
-					self->send_down(self, packet);
-				}
-				return r;
+		if ((header->flags & TCP_ACK) && !(header->flags & TCP_RST)
+		    && syn_cookie_recently_sent(lstnr)) {
+			pkt_result r = syn_cookie_check_ack(lstnr, &seg, packet);
+			release_tcp_listener(lstnr);
+			// RST only for a bad cookie
+			// for internal failures simply drop (queue full, out of memory, hashtable):
+			// peer can retransmits while cookie still valid
+			if (r == TCP_SYN_COOKIE_EXPIRED || r == TCP_SYN_COOKIE_INVALID) {
+				tcp_build_rst_reply(packet, &seg);
+				self->send_down(self, packet);
 			}
+			return r;
 		}
+		release_tcp_listener(lstnr); // falling through to the RST below
 	}
 
 	// no connection, not a listener SYN, nor RST

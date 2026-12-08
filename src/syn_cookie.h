@@ -18,6 +18,7 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 				struct tcp_segment *seg,
 				struct pkt *p);
 bool syn_cookie_can_encode_mss(uint16_t mss);
+bool syn_cookie_recently_sent(struct tcp_ipv4_listener *listener);
 
 #ifdef __cplusplus
 }

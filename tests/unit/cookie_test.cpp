@@ -107,13 +107,18 @@ TEST_F(Cookies, DataOnTheCookieAckIsDelivered)
 	drain_out();
 }
 
-TEST_F(Cookies, AckWithWrongCookieCreatesNothing)
+TEST_F(Cookies, AckWithWrongCookieGetsRst)
 {
 	fill_half_open();
 	TcpSegment sa;
 	PeerConn c = cookie_syn(30003, &sa);
 	c.stack_nxt += 12345; // not the cookie
 	peer_send(c, ACK);
+
+	TcpSegment r = next_out("RST for a wrong cookie (RFC 9293 3.10.7.2)");
+	EXPECT_TRUE(r.flags & RST);
+	EXPECT_FALSE(r.flags & ACK) << "a RST in reply to an ACK carries no ACK";
+	EXPECT_EQ(r.seq, c.stack_nxt) << "seq = SEG.ACK";
 	EXPECT_FALSE(exists(c));
 	drain_out();
 }
