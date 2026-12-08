@@ -101,7 +101,8 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 	uint8_t now_t_bits = (uint8_t)(now_t_full & SYN_COOKIE_T_MASK);
 
 	// how many 64-second blocks have passed since the cookie was sent
- 	// the 5 bits wrap every 32 blocks; an older cookie rebuilds the wrong block and fails the hash
+	// the 5 bits wrap every 32 blocks; an older cookie rebuilds the wrong block and fails the
+	// hash
 	uint8_t delta_t = (now_t_bits - received_t_bits) & SYN_COOKIE_T_MASK;
 
 	if (delta_t >= SYN_COOKIE_VALID_BLOCKS)

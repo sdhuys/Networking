@@ -166,7 +166,7 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 			return r;
 		}
 
-			if (!(header->flags & TCP_ACK)) {
+		if (!(header->flags & TCP_ACK)) {
 			release_tcp_listener(lstnr);
 			return TCP_LSTNR_SEG_DROPPED;
 		}
