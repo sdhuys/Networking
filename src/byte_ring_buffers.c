@@ -31,6 +31,7 @@ int init_byte_rcv_buffer(struct byte_reassembly_rcv_buffer *b, size_t capacity)
 	b->head = 0;
 	b->tail = 0;
 	b->rcv_wscale = 0;
+	b->dsack_pending = false;
 	return 0;
 }
 
@@ -188,7 +189,8 @@ static size_t write_unwritten_bytes(struct byte_reassembly_rcv_buffer *b,
 				    uint32_t seq_start,
 				    uint32_t seq_end,
 				    const unsigned char *data,
-				    size_t *ooo_i)
+				    size_t *ooo_i,
+				    bool *immediate_ack)
 {
 	size_t written = 0;
 
@@ -206,8 +208,12 @@ static size_t write_unwritten_bytes(struct byte_reassembly_rcv_buffer *b,
 	// check for overlap with previous ooo_seg
 	if (i != 0) {
 		uint32_t ooo_end = b->ooo_segs[i - 1].end_seq;
-		if (tcp_seq_before_eq(seq_end, ooo_end))
-			return written;
+		if (tcp_seq_before_eq(seq_end, ooo_end)) {
+			b->dsack_pending = true;
+			b->dsack = (struct ooo_seg){.start_seq = seq_start, .end_seq = seq_end};
+			*immediate_ack = true;
+			return 0;
+		}
 		// trim left
 		if (tcp_seq_before_eq(current_start, ooo_end))
 			current_start = ooo_end;
@@ -348,6 +354,9 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 		data += delta;
 		data_len -= delta;
 		data_seq = rcv_nxt;
+		b->dsack_pending = true;
+		b->dsack = (struct ooo_seg){.start_seq = data_seq, .end_seq = rcv_nxt};
+		*immediate_ack = true;
 	}
 
 	// right-trim any part of the payload exceeding right edge of receive window
@@ -361,7 +370,8 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 	if (data_seq == rcv_nxt) {
 		// Fill all gaps in [rcv_nxt, rcv_nxt + min(data_len, available)) that
 		// are not already covered by OOO
-		written += write_unwritten_bytes(b, data_seq, data_seq + data_len, data, NULL);
+		written += write_unwritten_bytes(
+		    b, data_seq, data_seq + data_len, data, NULL, immediate_ack);
 		update_rcv_nxt_tail(b, data_len);
 		// check if OOO ranges have become fully or partly overtaken by contiguous data
 		while (b->ooo_count > 0) {
@@ -401,7 +411,7 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 		    || tcp_seq_before_eq(data_seq, b->ooo_segs[b->ooo_capacity - 1].end_seq)) {
 			size_t ooo_i;
 			written += write_unwritten_bytes(
-			    b, data_seq, data_seq + data_len, data, &ooo_i);
+			    b, data_seq, data_seq + data_len, data, &ooo_i, immediate_ack);
 			struct ooo_seg seg = {.start_seq = data_seq,
 					      .end_seq = data_seq + data_len};
 			insert_ooo_segment(b->ooo_segs, &b->ooo_count, b->ooo_capacity, seg, ooo_i);

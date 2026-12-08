@@ -413,10 +413,22 @@ pkt_result process_tcp_segment(struct pkt *p,
 
 		// rate limit ACKS sent on unacceptable segments, prevents attacker spam resulting
 		// in high traffic & ACK loops on desyncd peers.
-		// exemptions: zero-window probe
-		// replies and TIME_WAIT FIN replies, the peer relies on them
-		bool exempt = scaled_rcv_wnd == 0
-			      || (conn->state == TIME_WAIT && (flags & TCP_FIN));
+		// exemptions: zero-window probe replies, TIME_WAIT FIN replies,
+		// and recent duplicates for DSACK
+
+		bool dsack_recent_dup = conn->sack_enabled && s_len > 0 && !(flags & TCP_SYN)
+					&& tcp_seq_after(seg_seq + s_len,
+							 rcv_next - conn->rcv_buffer.capacity);
+
+		if (dsack_recent_dup) {
+			conn->rcv_buffer.dsack_pending = true;
+			conn->rcv_buffer.dsack = (struct ooo_seg){
+			    .start_seq = seg_seq, .end_seq = seg_seq + seg->payload_len};
+		}
+
+		bool exempt = (scaled_rcv_wnd == 0
+			       || (conn->state == TIME_WAIT && (flags & TCP_FIN))
+			       || dsack_recent_dup);
 		return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
 			   ? TCP_SEG_OUT_WNDW_RNG_ACK_SNT
 			   : TCP_SEG_OUT_OF_WNDW_RANGE;
@@ -886,8 +898,14 @@ void tcp_create_ack_reply(struct pkt *p, struct tcp_ipv4_conn *conn, struct tcp_
 	if (conn->sack_enabled) {
 		struct byte_reassembly_rcv_buffer *buff = &conn->rcv_buffer;
 		size_t max = conn->ts_enabled ? TCP_HEADER_MAX_SACK_WITH_TS : TCP_HEADER_MAX_SACK;
-		p->tcp_options->sack_block_count = rcv_buff_choose_sack_blocks(
-		    buff, p->tcp_options->sacks, max);
+
+		size_t n = 0;
+		if (buff->dsack_pending) {
+			p->tcp_options->sacks[n++] = buff->dsack;
+			buff->dsack_pending = false; // reported only once
+		}
+		n += rcv_buff_choose_sack_blocks(buff, p->tcp_options->sacks + n, max - n);
+		p->tcp_options->sack_block_count = n;
 	}
 
 	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(p->tcp_options);

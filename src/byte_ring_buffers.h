@@ -32,6 +32,8 @@ struct byte_reassembly_rcv_buffer {
 	uint32_t sack_recent[TCP_HEADER_MAX_SACK]; // holds one sequence number per SACK block we
 						   // want to report, newest first. (RFC 2018)
 	uint8_t sack_recent_count; // max 4
+	struct ooo_seg dsack;	   // range that arrived twice, reported once
+	bool dsack_pending;
 
 	uint16_t rcv_wnd;   // our last advertised rcv_window
 	uint8_t rcv_wscale; // our scale
