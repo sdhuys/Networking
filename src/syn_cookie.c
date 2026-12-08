@@ -37,9 +37,14 @@ uint32_t generate_syn_cookie_iss(struct tcp_ipv4_listener *listener,
 	// time in 64 seconds resolution
 	uint64_t time = now_s() >> 6;
 	uint32_t hash = hash_syncookie(
-	    listener->local_addr, p->src_ip, listener->local_port, seg->header->src_port, time);
+	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, time);
 	// encoded in 5 bits
 	time &= 0x1F;
+
+	// only store when new block of 64secs, avoid constant writes of same value during SYN
+	// floods
+	if (time != atomic_load_explicit(&listener->syn_cookie_ts, memory_order_relaxed))
+		atomic_store_explicit(&listener->syn_cookie_ts, time, memory_order_relaxed);
 
 	uint32_t iss = time;
 	iss = (iss << 3) | mss_sack;
@@ -101,11 +106,8 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 	// reconstruct the original full timestamp used during generation.
 	uint64_t original_t_full = now_t_full - delta_t;
 
-	uint32_t expected_hash = hash_syncookie(listener->local_addr,
-						p->src_ip,
-						listener->local_port,
-						seg->header->src_port,
-						original_t_full);
+	uint32_t expected_hash = hash_syncookie(
+	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, original_t_full);
 
 	if (received_hash != expected_hash)
 		return TCP_SYN_COOKIE_INVALID;

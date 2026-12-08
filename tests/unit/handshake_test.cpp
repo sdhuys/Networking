@@ -305,6 +305,20 @@ TEST_F(Handshake, AckToClosedPortGetsRstWithItsAckAsSeq)
 	EXPECT_EQ(r.seq, 424242u) << "RFC 9293 3.10.7.1: seq = SEG.ACK";
 }
 
+// Finding 34: an ACK to a listener that never sent a cookie should get a RST.
+TEST_F(Handshake, StrayAckToListenerGetsRst)
+{
+	PeerConn n;
+	n.stack_port = 9000;
+	n.peer_port = 44300;
+	n.peer_nxt = 77;
+	n.stack_nxt = 123456;
+	peer_send(n, ACK);
+	TcpSegment r = next_out("RST (RFC 9293 3.10.7.2)");
+	EXPECT_TRUE(r.flags & RST);
+	EXPECT_EQ(r.seq, 123456u);
+}
+
 TEST_F(Handshake, RstToClosedPortGetsNoReply)
 {
 	PeerConn c;

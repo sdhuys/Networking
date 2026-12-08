@@ -5,6 +5,7 @@
 #include "layer_router.h"
 #include "nw_layer.h"
 #include "pkt.h"
+#include "pkt_result.h"
 #include "queue.h"
 #include "random.h"
 #include "routing_table.h"
@@ -19,6 +20,7 @@
 #include "tcp_segment.h"
 #include "time_now.h"
 #include <arpa/inet.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -151,10 +153,22 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 		}
 
 		// if ACK, check for valid SYN cookie
-		if (header->flags & TCP_ACK) {
-			pkt_result r = syn_cookie_check_ack(lstnr, &seg, packet);
-			release_tcp_listener(lstnr);
-			return r;
+		if (header->flags & TCP_ACK && !(header->flags & TCP_RST)) {
+			unsigned int cookie_ts = atomic_load_explicit(&lstnr->syn_cookie_ts, memory_order_relaxed);
+			uint64_t now = now_s();
+			now >>= 6;
+			now &= 0x1F;
+			uint8_t d_time_blocks = (now - cookie_ts) & 0x1F;
+			
+			if (cookie_ts != TCP_NO_COOKIE_SENT_TS && d_time_blocks < 3) {
+				pkt_result r = syn_cookie_check_ack(lstnr, &seg, packet);
+				release_tcp_listener(lstnr);
+				if (r != SYN_COOKIE_CONN_CREATED) {
+					tcp_build_rst_reply(packet, &seg);
+					self->send_down(self, packet);
+				}
+				return r;
+			}
 		}
 	}
 

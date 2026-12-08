@@ -2,8 +2,7 @@
 // expected to fail until the finding is fixed, so they're disabled by default.
 // Run them with:   ./unit_tests --gtest_also_run_disabled_tests --gtest_filter='OpenFinding*'
 // When one passes, move it to the suite it belongs to (without the DISABLED_ prefix) so it
-// guards against regressions. Fixed and moved so far: 20, 21, 26, 30 (window_test.cpp,
-// network_test.cpp), 23 (timestamps_test.cpp).
+// guards against regressions.
 
 #include "stack_fixture.hpp"
 
@@ -68,20 +67,6 @@ TEST_F(OpenFinding, DISABLED_F33_DataFlowsIntoASmallWindow)
 			end = s.seq + (uint32_t)s.payload.size();
 	EXPECT_EQ(end - first, 500u)
 	    << "fill the 500-byte window (RFC 1122 4.2.3.4: usable window >= half the max)";
-}
-
-// Finding 34: an ACK to a listener that never sent a cookie should get a RST.
-TEST_F(OpenFinding, DISABLED_F34_StrayAckToListenerGetsRst)
-{
-	PeerConn n;
-	n.stack_port = 9000;
-	n.peer_port = 44300;
-	n.peer_nxt = 77;
-	n.stack_nxt = 123456;
-	peer_send(n, ACK);
-	TcpSegment r = next_out("RST (RFC 9293 3.10.7.2)");
-	EXPECT_TRUE(r.flags & RST);
-	EXPECT_EQ(r.seq, 123456u);
 }
 
 // Finding 27: in SYN_SENT a RST is acceptable only if it acknowledges our SYN

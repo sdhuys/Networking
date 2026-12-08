@@ -90,6 +90,7 @@ struct tcp_ipv4_listener *create_tcp_listener(uint16_t port,
 	listener->ref_count = 0;
 	listener->half_open_count = 0;
 	listener->half_open_limit = TCP_LSTNR_HALF_OPENS_LIMIT;
+	atomic_store(&listener->syn_cookie_ts, TCP_NO_COOKIE_SENT_TS);
 	listener->local_port = port;
 	if (!local_addr) {
 		listener->wildcard = true;
