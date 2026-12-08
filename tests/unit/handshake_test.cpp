@@ -380,3 +380,14 @@ TEST_F(Handshake, DataOnSynIsNotAckedAndArrivesWhenResent)
 	peer_send(n, ACK | PSH, pattern(50)); // the peer resends it as ordinary data
 	EXPECT_EQ(app_read(n, 50), pattern(50));
 }
+
+TEST_F(Handshake, FinWithoutAckToListenerIsDropped)
+{
+	listen(9000);
+	PeerConn n;
+	n.stack_port = 9000;
+	n.peer_port = 44301;
+	n.peer_nxt = 77;
+	peer_send(n, FIN);
+	expect_nothing_out("RFC 9293 3.10.7.2: LISTEN drops segments without SYN or ACK");
+}

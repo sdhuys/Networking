@@ -123,6 +123,28 @@ TEST_F(Cookies, AckWithWrongCookieGetsRst)
 	drain_out();
 }
 
+// A correct cookie stops working once its window is over: the listener has sent no cookie
+// for longer than a cookie stays valid, so the ACK isn't validated and gets a RST.
+// (From outside this looks the same as the cookie's own expiry check; both must hold.)
+TEST_F(Cookies, ValidCookieAfterItsWindowGetsRst)
+{
+	fill_half_open();
+	TcpSegment sa;
+	PeerConn c = cookie_syn(30004, &sa);
+	c.ts = false;
+
+	advance(200 * 1000, 1000); // > 3 blocks of 64 s
+	drain_out(); // SYN-ACK retransmissions and resets of the half-open connections
+
+	peer_send(c, ACK); // the right cookie, just too late
+	TcpSegment r = next_out("RST for a cookie past its window");
+	EXPECT_TRUE(r.flags & RST);
+	EXPECT_FALSE(r.flags & ACK);
+	EXPECT_EQ(r.seq, c.stack_nxt) << "seq = SEG.ACK";
+	EXPECT_FALSE(exists(c)) << "an expired cookie must not create a connection";
+	drain_out();
+}
+
 TEST_F(Cookies, DataOnACookieSynIsNotAckedAndArrivesWhenResent)
 {
 	fill_half_open();

@@ -97,15 +97,13 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 
 	// current time in 64-second resolution.
 	uint64_t now_t_full = syn_cookie_block_now();
-	// encoding
+	// 5 bit encoding, as carried in the cookie
 	uint8_t now_t_bits = (uint8_t)(now_t_full & SYN_COOKIE_T_MASK);
 
 	// how many 64-second blocks have passed since the cookie was sent
-	// due to wraparound delta 1 could mean any multiple of 32 * 64 seconds have passed
-	// no way to filter out accidental very old connections (should be rare)
+ 	// the 5 bits wrap every 32 blocks; an older cookie rebuilds the wrong block and fails the hash
 	uint8_t delta_t = (now_t_bits - received_t_bits) & SYN_COOKIE_T_MASK;
 
-	// allow a window of 128 seconds (+ rare wraparound windows)
 	if (delta_t >= SYN_COOKIE_VALID_BLOCKS)
 		return TCP_SYN_COOKIE_EXPIRED;
 
