@@ -414,7 +414,7 @@ pkt_result process_tcp_segment(struct pkt *p,
 		// rate limit ACKS sent on unacceptable segments, prevents attacker spam resulting
 		// in high traffic & ACK loops on desyncd peers.
 		// exemptions: zero-window probe replies, TIME_WAIT FIN replies,
-		// and recent duplicates for DSACK
+		// and recent duplicates
 
 		bool recent_dup = s_len > 0 && !(flags & TCP_SYN)
 				  && tcp_seq_before_eq(seg_seq + s_len, rcv_next) // entirely old

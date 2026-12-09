@@ -51,6 +51,7 @@ wait_for_tap() {
 # run_case <name> <netem args or ""> <stack drop %> <stack mode> <bytes> <conns>
 run_case() {
 	local name=$1 netem=$2 drop=$3 mode=$4 bytes=$5 conns=$6
+	[[ -n ${ONLY:-} && $name != "$ONLY" ]] && return
 	local log="$LOGS/$name"
 	local before after rc peer_pid cap_pid=""
 	before=$(csum_errors)

@@ -4,7 +4,7 @@ Three levels, from fast and exact to slow and realistic:
 
 | Suite | What it runs | Time | Finds |
 |---|---|---|---|
-| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 160 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
+| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 190 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
 | `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 12 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
@@ -25,7 +25,8 @@ cmake --build build --target check       # build both suites, then run every tes
 
 `cmake --build build` on its own only builds the default target, the `networking` executable: the
 test executables are excluded from it, so build them by name (`--target unit_tests`, `--target
-system_tests`) or through `check`.
+system_tests`) or through `check`. Running `ctest` without building them first reports them as
+`NOT_BUILT`.
 
 `check` runs each test in its own process, so a crash or hang in one test can't take the others
 with it. When any test fails, `ctest` exits with an error and the build ends with `gmake ... Error`
@@ -34,6 +35,10 @@ lines: look above them for the `The following tests FAILED:` list. To see why:
 ```sh
 cd build && ctest --rerun-failed --output-on-failure
 ```
+
+Don't build or run `ctest` with `sudo`. Files that root creates in `build/` can't be overwritten
+later, and `ctest` then fails with "Permission denied" on `unit_tests[1]_tests.cmake`. To fix it:
+`sudo chown -R "$USER": build`. Only the interop script needs root.
 
 ### Running a suite directly
 
@@ -50,7 +55,7 @@ cmake --build build --target unit_tests system_tests
 ```
 
 The stack prints a lot. The test report goes to stderr; the stack's stdout goes to `/dev/null`,
-or to a file with `STACK_LOG=stack.log ./build/unit_tests ...`. 
+or to a file with `STACK_LOG=stack.log ./build/unit_tests ...`.
 
 ### Sanitizers
 
@@ -66,8 +71,7 @@ cmake --build build-tsan --target system_tests
 ./build-tsan/system_tests
 ```
 
-Both run clean apart from one UBSan report: a misaligned 16-bit load in `calc_ipv4_checksum`
-(`checksum.c`). It is harmless on x86 but would fault on CPUs that require aligned loads.
+Both run clean.
 
 ### Interop with Linux
 
@@ -95,15 +99,64 @@ Logs and `.pcap` files land in `interop-logs/`; `tcpdump -nn -r interop-logs/<ca
 what happened. The script also fails a scenario if Linux counted TCP checksum errors
 (`/proc/net/snmp`, `InCsumErrors`) on segments from the stack.
 
-`loss_from_stack` (the stack drops 3% of what it sends) is a useful benchmark: it passes, but at
-about 0.1 MB/s against 11 MB/s on a clean link, because every loss waits for a 1 s RTO
-(findings 24 and 25).
+#### One scenario
+
+To run a single scenario, set `ONLY` to its name (the name after `===` in the output, or the
+first argument of a `run_case` line in `run_interop.sh`):
+
+```sh
+sudo ONLY=delay_stack_server tests/interop/run_interop.sh build/interop_peer
+```
+
+Without `ONLY`, every scenario runs. Scenarios that don't match are skipped silently and don't
+count in the totals. `sudo` accepts `VAR=value` before the command, so the variable reaches the
+script.
+
+#### What Linux's TCP did
+
+To see how Linux's TCP behaved during a scenario, wrap it in `nstat`. Run `nstat` as your own
+user, not with `sudo`, because it keeps its saved values per user:
+
+```sh
+nstat -n
+sudo ONLY=delay_stack_server tests/interop/run_interop.sh build/interop_peer
+nstat | grep -iE 'dsack|undo|retrans'
+```
+
+`nstat -n` saves the current counters; the second `nstat` shows only what changed since. The
+counters are system-wide, so other TCP traffic on the machine adds a little noise.
+`TcpRetransSegs` counts Linux's retransmissions, and `TcpExtTCPDSACKRecv` the D-SACKs it got
+back. When the two are equal, every retransmission was unnecessary and the stack reported it.
+
+To see bytes in flight and announced windows over time, read the capture with `tshark` (in the
+`tshark` package):
+
+```sh
+tshark -r interop-logs/<case>.pcap -Y 'ip.src==192.168.100.2 && tcp.len>0' \
+  -T fields -e frame.time_relative -e tcp.analysis.bytes_in_flight | awk 'NR%50==0'
+```
+
+`tcpdump` records packets from Linux after netem has delayed them, so bytes in flight computed
+from the capture are too low for Linux's side. The stack's side is accurate.
+
+#### Throughput
+
+All scenarios pass. The rates say how well recovery works:
+
+| Scenario | Rate | Limited by |
+|---|---|---|
+| clean scenarios | ~10 MB/s | the TAP link |
+| `loss_from_stack` (the stack drops 3% of what it sends) | 0.06–0.18 MB/s | every loss waits for a 1 s RTO (findings 24 and 25); the benchmark for the stack as a sender |
+| `delay_stack_server` (20 ± 5 ms jitter, which reorders) | 2–3.5 MB/s | Linux's ramp-up after recovery; was 0.41 MB/s before the stack sent D-SACKs |
+| `reorder_to_stack` (a quarter of the packets skip a 10 ms delay) | 0.9–3.4 MB/s | Linux treats reordering by a full round trip as loss, even with D-SACKs; a regression check, not a benchmark |
+
+Rates vary between runs when netem adds randomness; compare several runs.
 
 ## Disabled tests: open review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 22, 23,
-24, 25 (a to d), 27 (two tests), 28, 32, 33 and 34. Each describes the RFC behaviour and fails on
-current main for the reason the finding gives, so they're disabled (`DISABLED_` prefix).
+`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 24, 25 (a
+to d), 27 (two tests), 32 and 33. Each describes the RFC behaviour and fails on current main for
+the reason the finding gives, so they're disabled (`DISABLED_` prefix).
 
 Run them once, without changing code, on the binary directly (`ctest` and `check` only list them
 as "Not Run (Disabled)"):
@@ -113,14 +166,19 @@ as "Not Run (Disabled)"):
 ./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F25a*'   # one finding
 ```
 
-Run `DISABLED_F22_InWindowSynGetsChallengeAck` on its own (`--gtest_filter='*F22*'`): on current
-main it aborts the whole process. The `RST_UNEXPECTED_SYN` branch in `process_tcp_segment` hands
-the packet to `out_d->pkt_snd_now` without `retain_pkt`, so it is released twice and
-`release_pkt`'s assert fires.
-
 When you fix a finding and its test passes, enable it for good: remove the `DISABLED_` prefix and
-move the test into the suite it belongs to, so it guards against regressions. Findings 20, 21, 26
-and 30 have been moved this way, into `window_test.cpp` and `network_test.cpp`.
+move the test into the suite it belongs to, so it guards against regressions. Fixed findings so
+far:
+
+| Finding | Tests now in |
+|---|---|
+| 20, 21, 26 | `window_test.cpp` |
+| 22 | `close_test.cpp` |
+| 23 | `timestamps_test.cpp` |
+| 28 | `handshake_test.cpp`, `cookie_test.cpp` |
+| 30 | `network_test.cpp` |
+| 34 | `handshake_test.cpp`, `cookie_test.cpp` |
+| 50 | `dsack_test.cpp` |
 
 ## How the unit tests work
 
@@ -135,6 +193,7 @@ and 30 have been moved this way, into `window_test.cpp` and `network_test.cpp`.
   data offset, the 1514-byte frame limit, and the IP length. `take_raw_frames()` returns every
   frame unparsed (ARP, UDP, ICMP).
 - `advance(ms)` moves the fake clock in 10 ms steps, running timers and the TX worker at each step.
+  `advance(ms, step)` takes a larger step for long waits.
 - `app_read()` / `app_write()` call the socket API on another thread with a timeout.
 
 Two checks run in every test without being asked:
@@ -143,7 +202,8 @@ Two checks run in every test without being asked:
   within 2 s, the test fails with "stack did not return within 2 s while processing <segment>".
   Attach a debugger to see the stuck threads.
 - **Packet-leak check.** After each test, the packet pool must be back to where it started. A
-  failure here means a `retain_pkt` without a matching `release_pkt`.
+  failure here means a `retain_pkt` without a matching `release_pkt`. Other references, such as a
+  listener's or a connection's, aren't counted.
 
 Each test stack has two interfaces, like `main.c`: `test0` (the "wire", whose transmit function
 hands frames to the test) and loopback. Injected frames are marked as arriving on `test0`.
@@ -171,9 +231,13 @@ tests/
                test_main.cpp  gtest main (report to stderr, stack output to STACK_LOG)
   unit/        stack_fixture.hpp   the fixture
                frames.hpp          UDP / ICMP / raw IPv4 frame helpers
-               handshake, data, close, cookie, robustness   TCP behaviour
+               handshake      both opens, half-open limits, RSTs for closed ports and listeners
+               cookie         SYN cookies: when they're sent, checked, and when they expire
+               data, close, robustness   TCP data transfer, closing, malformed input
                window         acceptability test, rate limit, zero window, window scaling,
                               SND.WL1/WL2
+               timestamps     which TSval the stack echoes (RFC 7323)
+               dsack          D-SACK for duplicate segments (RFC 2883)
                network        ARP retries and flushing, routing via a gateway, IPv4 options and
                               length, UDP checksums
                l3             ICMP echo, Ethernet demux, IPv4 input checks, strong host, loopback,
