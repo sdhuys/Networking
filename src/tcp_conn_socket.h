@@ -22,6 +22,9 @@ extern const struct socket_ops tcp_conn_ops;
 #define TCP_MAX_BUFFER_SIZE 0x80000	// useful when we implement dynamic buffer growth
 #define TCP_TIMEWAIT_MS 60000		// 1 min time_wait
 #define TCP_MAX_RTO_MS 60000
+#define TCP_MIN_RTO_MS                                                                             \
+	200 // RFC 6298 2.4 says at least 1 s; like Linux we use 200 ms, so a loss on a fast path
+	    // isn't held up for a full second
 #define TCP_MAX_ZWP_MS 60000
 
 #define TCP_SYN_TIMEOUTS_MAX 8	 // SYN / SYN-ACK: at least 3 minutes (RFC 9293, 3.8.3)
@@ -78,9 +81,15 @@ struct tcp_ipv4_conn {
 	uint32_t ts_recent;	// the last TSval received from peer (to echo back in TSecr)
 	uint32_t last_ack_sent; // ACK of the last segment we sent (RFC 7323 Last.ACK.sent)
 				// always initialised together with rcv_buff->rcv_next
-	// RTT Estimation (RFC 6298)
-	uint32_t srtt;	 // Smoothed Round-Trip Time (in microseconds or ticks)
-	uint32_t rttvar; // RTT Variation (mean deviation)
+	// RTT estimation (RFC 6298), in ms. Kept scaled so the 1/8 and 1/4 steps don't lose
+	// precision on small RTTs (Jacobson): srtt8 = 8 * SRTT, rttvar4 = 4 * RTTVAR
+	uint32_t srtt8;
+	uint32_t rttvar4;
+	bool rtt_measured; // false until the first sample
+	// timing one segment at a time, for connections without timestamps (Karn's algorithm)
+	bool rtt_timing;
+	uint32_t rtt_seq;      // first sequence number of the timed segment
+	uint32_t rtt_start_ms; // when it was sent
 
 	bool ece_enabled; // set during handshake
 

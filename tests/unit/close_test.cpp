@@ -139,7 +139,7 @@ TEST_F(Close, FinIsRetransmittedUntilAcked)
 {
 	end_send();
 	TcpSegment fin = expect_fin();
-	advance(1100);
+	advance(info(c).rto_ms + 10);
 	TcpSegment again = next_out("retransmitted FIN");
 	EXPECT_TRUE(again.flags & FIN);
 	EXPECT_EQ(again.seq, fin.seq);

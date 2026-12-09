@@ -19,21 +19,6 @@ class OpenFinding : public StackTest
 	}
 };
 
-// Finding 24: the RTO must come from measured RTT (RFC 6298), not stay at 1 s.
-TEST_F(OpenFinding, DISABLED_F24_RtoFollowsMeasuredRtt)
-{
-	for (int i = 0; i < 20; i++) {
-		app_write(c, pattern(100, i));
-		for (auto &s : drain_out())
-			peer_saw(c, s);
-		advance(10); // 10 ms RTT
-		peer_send(c, ACK);
-	}
-	EXPECT_LT(info(c).rto_ms, 1000u)
-	    << "RFC 6298 allows a 1 s minimum; a measured RTO below that is optional";
-	EXPECT_GE(info(c).rto_ms, 200u);
-}
-
 // Finding 32: FIN_WAIT_2 must not last forever if the peer never sends its FIN.
 TEST_F(OpenFinding, DISABLED_F32_FinWait2TimesOut)
 {

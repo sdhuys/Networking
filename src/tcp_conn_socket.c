@@ -170,6 +170,61 @@ static bool tcp_send_ratelimited_ack(struct pkt *p,
 	return false;
 }
 
+// RFC 6298 2.2/2.3: fold one RTT sample (ms) into SRTT and RTTVAR, and set the RTO from them.
+// (rto callbacks don't touch srtt nor rttvar, so new sample undoes exponential backoff automatically)
+static void tcp_rtt_sample(struct tcp_ipv4_conn *conn, uint32_t r)
+{
+	if (r > TCP_MAX_RTO_MS)
+		r = TCP_MAX_RTO_MS;
+
+	// first RTT calculation
+	if (!conn->rtt_measured) {
+		conn->srtt8 = r << 3;	// SRTT = R
+		conn->rttvar4 = r << 1; // RTTVAR = R/2, times 4
+		conn->rtt_measured = true;
+	} else {
+		// err against the old SRTT, so RTTVAR uses the prediction from before this sample
+		int32_t err = r - (conn->srtt8 >> 3);
+		conn->srtt8 += err; // SRTT += err/8
+		if (err < 0)
+			err = -err;
+		conn->rttvar4 += err - (conn->rttvar4 >> 2); // RTTVAR += (|err| - RTTVAR)/4
+	}
+
+	// RTO = SRTT + max(G, 4*RTTVAR), G = 1 ms clock granularity; rttvar4 is already 4*RTTVAR
+	uint32_t margin = conn->rttvar4 > 1 ? conn->rttvar4 : 1;
+	uint32_t rto = (conn->srtt8 >> 3) + margin;
+	if (rto < TCP_MIN_RTO_MS)
+		rto = TCP_MIN_RTO_MS;
+	if (rto > TCP_MAX_RTO_MS)
+		rto = TCP_MAX_RTO_MS;
+	conn->rto_interval = rto;
+}
+
+// takes an RTT sample from an ACK of new data, if there is a valid one
+// else RTO remains unchanged
+static void tcp_rtt_on_new_ack(struct tcp_ipv4_conn *conn,
+			       struct tcp_segment *seg,
+			       uint32_t seg_ack)
+{
+	uint32_t now = now_ms_32();
+	bool timed_covered = conn->rtt_timing
+			     && tcp_seq_after(
+				 seg_ack,
+				 conn->rtt_seq); // can only be true if timestamps are disabled
+	// no timestamps -> calculate RTO based on timed segment once the ACK covers it
+	if (timed_covered) {
+		conn->rtt_timing = false;
+		tcp_rtt_sample(conn, now - conn->rtt_start_ms);
+		// with timestamp -> calculate RTO based TSecr
+	} else if (conn->ts_enabled && seg->options->ts_present) {
+		uint32_t tsecr = seg->options->tsecr;
+		if (tsecr != 0 && tcp_seq_before_eq(tsecr, now) && now - tsecr <= TCP_MAX_RTO_MS)
+			tcp_rtt_sample(conn, now - tsecr);
+		return;
+	}
+}
+
 static pkt_result tcp_process_ack(struct pkt *p,
 				  struct tcp_segment *seg,
 				  struct tcp_ipv4_conn *conn,
@@ -341,9 +396,9 @@ static pkt_result tcp_process_ack(struct pkt *p,
 		}
 
 		if (valid_new_ack) {
-			// retransmission timer
+			// retransmission timer, with the RTO from the new sample if there is one
+			tcp_rtt_on_new_ack(conn, seg, seg_ack);
 			cancel_timer(tmgr, conn->rto_timer);
-			conn->rto_interval = TCP_INIT_RTO_MS;
 			if (sb->snd_nxt != sb->snd_una) {
 				tcp_arm_data_timer(conn, conn->rto_timer, conn->rto_interval);
 			}
@@ -693,6 +748,10 @@ struct tcp_ipv4_conn *create_init_tcp_connection(struct tcp_conn_id *id,
 	conn->is_wndw_probing = false;
 	conn->rto_interval = TCP_INIT_RTO_MS;
 	conn->rto_timeouts = 0;
+	conn->srtt8 = 0;
+	conn->rttvar4 = 0;
+	conn->rtt_measured = false;
+	conn->rtt_timing = false;
 	conn->zwp_unanswered = 0;
 	conn->ack_pending = false;
 	conn->last_oow_ack_ms = 0;
@@ -1258,7 +1317,17 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
 	if (sb->retransmit) {
 		sb->retransmit = false;
+		conn->rtt_timing = false; // Karn: an ACK can't tell the copies apart
 	} else {
+		// on active open to a peer that doesn't support timestamps, stack falsly thinks
+		// we'll get a timestamp and timing disabled we lose RTT calculation of our original
+		// SYN, acceptable...
+		if (!conn->ts_enabled && !conn->rtt_timing
+		    && seq_len > 0) { // time one segment per round trip
+			conn->rtt_timing = true;
+			conn->rtt_seq = (uint32_t)seq;
+			conn->rtt_start_ms = now_ms_32();
+		}
 		sb->snd_nxt += seq_len;
 		sb->snd_nxt_i = (sb->snd_nxt_i + payload_len) & (sb->capacity - 1);
 	}

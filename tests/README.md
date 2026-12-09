@@ -4,7 +4,7 @@ Three levels, from fast and exact to slow and realistic:
 
 | Suite | What it runs | Time | Finds |
 |---|---|---|---|
-| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 190 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
+| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 200 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
 | `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 12 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
@@ -146,7 +146,7 @@ All scenarios pass. The rates say how well recovery works:
 | Scenario | Rate | Limited by |
 |---|---|---|
 | clean scenarios | ~10 MB/s | the TAP link |
-| `loss_from_stack` (the stack drops 3% of what it sends) | 0.06–0.18 MB/s | every loss waits for a 1 s RTO (findings 24 and 25); the benchmark for the stack as a sender |
+| `loss_from_stack` (the stack drops 3% of what it sends) | 0.7–0.9 MB/s | one retransmission per loss event and cwnd back to one segment after an RTO (finding 25); the benchmark for the stack as a sender. Was 0.06–0.18 MB/s with a fixed 1 s RTO |
 | `delay_stack_server` (20 ± 5 ms jitter, which reorders) | 2–3.5 MB/s | Linux's ramp-up after recovery; was 0.41 MB/s before the stack sent D-SACKs |
 | `reorder_to_stack` (a quarter of the packets skip a 10 ms delay) | 0.9–3.4 MB/s | Linux treats reordering by a full round trip as loss, even with D-SACKs; a regression check, not a benchmark |
 
@@ -154,9 +154,9 @@ Rates vary between runs when netem adds randomness; compare several runs.
 
 ## Disabled tests: open review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 24, 25 (a
-to d), 27 (two tests), 32 and 33. Each describes the RFC behaviour and fails on current main for
-the reason the finding gives, so they're disabled (`DISABLED_` prefix).
+`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 25 (a
+to d), 32 and 33. Each describes the RFC behaviour and fails on current main for the reason the
+finding gives, so they're disabled (`DISABLED_` prefix).
 
 Run them once, without changing code, on the binary directly (`ctest` and `check` only list them
 as "Not Run (Disabled)"):
@@ -175,6 +175,8 @@ far:
 | 20, 21, 26 | `window_test.cpp` |
 | 22 | `close_test.cpp` |
 | 23 | `timestamps_test.cpp` |
+| 24 | `rtt_test.cpp` |
+| 27 | `handshake_test.cpp` |
 | 28 | `handshake_test.cpp`, `cookie_test.cpp` |
 | 30 | `network_test.cpp` |
 | 34 | `handshake_test.cpp`, `cookie_test.cpp` |
@@ -237,6 +239,7 @@ tests/
                window         acceptability test, rate limit, zero window, window scaling,
                               SND.WL1/WL2
                timestamps     which TSval the stack echoes (RFC 7323)
+               rtt            RTT estimation and the RTO (RFC 6298, Karn)
                dsack          D-SACK for duplicate segments (RFC 2883)
                network        ARP retries and flushing, routing via a gateway, IPv4 options and
                               length, UDP checksums

@@ -96,10 +96,10 @@ TEST_F(Data, PiggybackedAckCancelsTheDelayedAck)
 	auto out = take_data();
 	ASSERT_EQ(out.size(), 1u);
 	EXPECT_EQ(out[0].ack, c.peer_nxt) << "the data segment acknowledges the peer's data";
+	ack_all(); // so no retransmission is due while we wait
 	advance(500);
 	expect_nothing_out("no pure ACK after the data segment already acknowledged everything");
 	app_read(c, 100);
-	ack_all();
 }
 
 TEST_F(Data, AtLeastEverySecondFullSegmentIsAckedImmediately)
@@ -369,13 +369,14 @@ TEST_F(Data, RtoRetransmitsOldestUnackedSegmentAndBacksOff)
 	app_write(c, pattern(1000));
 	auto first = take_data();
 	ASSERT_EQ(first.size(), 1u);
-	advance(1000);
-	TcpSegment r = next_out("retransmission after the 1 s RTO");
+	uint32_t rto = info(c).rto_ms; // from the handshake's RTT sample
+	advance(rto);
+	TcpSegment r = next_out("retransmission after one RTO");
 	EXPECT_EQ(r.seq, first[0].seq);
 	EXPECT_EQ(r.payload, first[0].payload);
-	EXPECT_EQ(info(c).rto_ms, 2000u) << "RFC 6298 5.5: back off the timer";
-	advance(1990);
-	expect_nothing_out("second timeout is at 2 s");
+	EXPECT_EQ(info(c).rto_ms, 2 * rto) << "RFC 6298 5.5: back off the timer";
+	advance(2 * rto - 10);
+	expect_nothing_out("the second timeout is one doubled RTO later");
 	advance(20);
 	TcpSegment r2 = next_out("second retransmission");
 	EXPECT_EQ(r2.seq, first[0].seq);
