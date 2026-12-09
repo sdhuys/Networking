@@ -416,19 +416,20 @@ pkt_result process_tcp_segment(struct pkt *p,
 		// exemptions: zero-window probe replies, TIME_WAIT FIN replies,
 		// and recent duplicates for DSACK
 
-		bool dsack_recent_dup = conn->sack_enabled && s_len > 0 && !(flags & TCP_SYN)
-					&& tcp_seq_after(seg_seq + s_len,
-							 rcv_next - conn->rcv_buffer.capacity);
+		bool recent_dup = s_len > 0 && !(flags & TCP_SYN)
+				  && tcp_seq_before_eq(seg_seq + s_len, rcv_next) // entirely old
+				  && tcp_seq_after(seg_seq + s_len,
+						   rcv_next
+						       - conn->rcv_buffer.capacity); // but recent
 
-		if (dsack_recent_dup) {
+		if (recent_dup && conn->sack_enabled && seg->payload_len > 0) {
 			conn->rcv_buffer.dsack_pending = true;
 			conn->rcv_buffer.dsack = (struct ooo_seg){
 			    .start_seq = seg_seq, .end_seq = seg_seq + seg->payload_len};
 		}
 
 		bool exempt = (scaled_rcv_wnd == 0
-			       || (conn->state == TIME_WAIT && (flags & TCP_FIN))
-			       || dsack_recent_dup);
+			       || (conn->state == TIME_WAIT && (flags & TCP_FIN)) || recent_dup);
 		return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
 			   ? TCP_SEG_OUT_WNDW_RNG_ACK_SNT
 			   : TCP_SEG_OUT_OF_WNDW_RANGE;
