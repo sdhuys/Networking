@@ -217,7 +217,7 @@ static void tcp_rtt_on_new_ack(struct tcp_ipv4_conn *conn,
 	if (timed_covered) {
 		conn->rtt_timing = false;
 		tcp_rtt_sample(conn, now - conn->rtt_start_ms);
-	// with timestamp -> calculate RTO based TSecr
+		// with timestamp -> calculate RTO based TSecr
 	} else if (conn->ts_enabled && seg->options->ts_present) {
 		uint32_t tsecr = seg->options->tsecr;
 		if (tsecr != 0 && tcp_seq_before_eq(tsecr, now) && now - tsecr <= TCP_MAX_RTO_MS)
@@ -876,6 +876,12 @@ void rto_callback(void *c)
 	}
 	sb->c_state = SLOW_START;
 	sb->cwnd = conn->snd_mss;
+	// only adjust ssthresh on first timeout (counter already incremented above)
+	if (conn->rto_timeouts == 1) {
+		uint32_t flight = sb->snd_nxt - sb->snd_una;
+		sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
+	}
+
 	sb->retransmit = true;
 	conn->rto_interval *= 2;
 	if (conn->rto_interval > TCP_MAX_RTO_MS)
@@ -911,7 +917,8 @@ void fast_recovery(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
 	sb->c_state = FAST_RECOVERY;
-	sb->ssthresh = sb->cwnd / 2 > 2 * conn->snd_mss ? sb->cwnd / 2 : 2 * conn->snd_mss;
+	uint32_t flight = sb->snd_nxt - sb->snd_una;
+	sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
 	sb->cwnd = sb->ssthresh + 3 * conn->snd_mss;
 
 	sb->retransmit = true;
