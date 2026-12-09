@@ -171,7 +171,8 @@ static bool tcp_send_ratelimited_ack(struct pkt *p,
 }
 
 // RFC 6298 2.2/2.3: fold one RTT sample (ms) into SRTT and RTTVAR, and set the RTO from them.
-// (rto callbacks don't touch srtt nor rttvar, so new sample undoes exponential backoff automatically)
+// (rto callbacks don't touch srtt nor rttvar, so new sample undoes exponential backoff
+// automatically)
 static void tcp_rtt_sample(struct tcp_ipv4_conn *conn, uint32_t r)
 {
 	if (r > TCP_MAX_RTO_MS)
@@ -184,8 +185,8 @@ static void tcp_rtt_sample(struct tcp_ipv4_conn *conn, uint32_t r)
 		conn->rtt_measured = true;
 	} else {
 		// err against the old SRTT, so RTTVAR uses the prediction from before this sample
-		int32_t err = r - (conn->srtt8 >> 3);
-		conn->srtt8 += err; // SRTT += err/8
+		int32_t err = (int32_t)r - (int32_t)(conn->srtt8 >> 3); // both well below 2^31
+		conn->srtt8 += err;					// SRTT += err/8
 		if (err < 0)
 			err = -err;
 		conn->rttvar4 += err - (conn->rttvar4 >> 2); // RTTVAR += (|err| - RTTVAR)/4
@@ -216,12 +217,11 @@ static void tcp_rtt_on_new_ack(struct tcp_ipv4_conn *conn,
 	if (timed_covered) {
 		conn->rtt_timing = false;
 		tcp_rtt_sample(conn, now - conn->rtt_start_ms);
-		// with timestamp -> calculate RTO based TSecr
+	// with timestamp -> calculate RTO based TSecr
 	} else if (conn->ts_enabled && seg->options->ts_present) {
 		uint32_t tsecr = seg->options->tsecr;
 		if (tsecr != 0 && tcp_seq_before_eq(tsecr, now) && now - tsecr <= TCP_MAX_RTO_MS)
 			tcp_rtt_sample(conn, now - tsecr);
-		return;
 	}
 }
 
