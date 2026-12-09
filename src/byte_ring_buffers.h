@@ -84,6 +84,8 @@ struct byte_snd_buffer {
 	congestion_ctrl_state c_state;
 	uint32_t cwnd;
 	uint32_t ssthresh;
+	uint32_t ca_bytes_acked; // bytes acked in congestion avoidance since cwnd last grew
+				 // (RFC 3465 byte counting); 0 whenever cwnd is set from outside
 
 	struct ctrl_seg ctrl[CTRL_BLOCKS]; // keep track of ghost bytes seqs
 	uint8_t ctrl_count;		   // 0..2

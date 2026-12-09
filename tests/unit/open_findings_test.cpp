@@ -84,50 +84,6 @@ class OpenCongestion : public OpenFinding
 	}
 };
 
-// 25(a): an RTO must set ssthresh to max(FlightSize / 2, 2 * MSS) (RFC 5681 eq. 4).
-TEST_F(OpenCongestion, DISABLED_F25a_RtoHalvesSsthresh)
-{
-	app_write(c, pattern(10 * 1400, 1));
-	take_data();
-	uint32_t flight = c.stack_nxt - (c.stack_iss + 1);
-	advance(1000); // RTO
-	drain_out();
-	th_conn_info i = info(c);
-	EXPECT_EQ(i.cwnd, i.snd_mss) << "loss window is one segment";
-	EXPECT_LE(i.ssthresh, std::max(flight / 2, 2 * i.snd_mss))
-	    << "ssthresh left at " << i.ssthresh << ": slow start will run back into the loss";
-	ack_up_to(c.stack_nxt);
-	drain_out();
-}
-
-// 25(b): congestion avoidance grows cwnd by about one MSS per cwnd of ACKed data,
-// also when every ACK covers only a little (RFC 5681 eq. 3 / RFC 3465).
-TEST_F(OpenCongestion, DISABLED_F25b_CongestionAvoidanceGrowsWithSmallAcks)
-{
-	// get into congestion avoidance: fast retransmit, then a full ACK
-	app_write(c, pattern(10 * 1400, 2));
-	auto segs = take_data();
-	ASSERT_GE(segs.size(), 5u);
-	ack_up_to(segs[1].seq);
-	three_dupacks(segs[1].seq, segs[2].seq, c.stack_nxt);
-	take_data();
-	ack_up_to(c.stack_nxt);
-	take_data();
-	th_conn_info start = info(c);
-	ASSERT_LT(start.ssthresh, 0xFFFFFFFFu);
-
-	// keep a cwnd's worth in flight and ACK it 100 bytes at a time
-	uint32_t base = c.stack_nxt;
-	app_write(c, pattern(start.cwnd, 3));
-	take_data();
-	for (uint32_t acked = 100; acked <= start.cwnd; acked += 100)
-		ack_up_to(base + acked);
-	take_data();
-	EXPECT_GE(info(c).cwnd, start.cwnd + start.snd_mss / 2)
-	    << "a full cwnd of small ACKs must grow cwnd by about one MSS (was " << start.cwnd
-	    << ", now " << info(c).cwnd << ")";
-}
-
 // 25(c): NewReno. A partial ACK during fast recovery retransmits the next hole at once
 // and stays in recovery (RFC 6582 3.2 step 3).
 TEST_F(OpenCongestion, DISABLED_F25c_PartialAckRetransmitsTheNextHole)

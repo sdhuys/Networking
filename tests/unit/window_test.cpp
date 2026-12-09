@@ -213,7 +213,6 @@ TEST_F(Window, PeersRealDupAcksStillCountWhileOurWindowIsZero)
 	uint32_t old_ack = c.stack_nxt;
 	send_unacked(5000, 10);
 	close_receive_window(old_ack);
-	th_conn_info before = info(c);
 
 	// the peer probed our window with one byte, so its later pure ACKs carry
 	// seq = rcv_nxt + 1. Three of those acking nothing new are real duplicate ACKs.
@@ -228,7 +227,10 @@ TEST_F(Window, PeersRealDupAcksStillCountWhileOurWindowIsZero)
 		if (!s.payload.empty() && s.seq == old_ack)
 			retransmitted = true;
 	EXPECT_TRUE(retransmitted) << "three duplicate ACKs must trigger a fast retransmit";
-	EXPECT_LT(info(c).ssthresh, before.ssthresh) << "fast recovery lowers ssthresh";
+	// an RTO may already have fired while the window was closing (and set ssthresh), so
+	// check fast recovery by its own fingerprint (RFC 5681 3.2): an RTO leaves cwnd at 1 MSS
+	th_conn_info after = info(c);
+	EXPECT_EQ(after.cwnd, after.ssthresh + 3 * after.snd_mss) << "three duplicate ACKs enter fast recovery";
 }
 
 // ------------------------------------------------------------ window scaling (finding 20)

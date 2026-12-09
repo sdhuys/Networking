@@ -74,6 +74,7 @@ int init_byte_snd_buffer(struct byte_snd_buffer *b, size_t capacity)
 	memset(b->ctrl, 0, sizeof(b->ctrl));
 	b->ctrl_count = 0;
 	b->ssthresh = UINT32_MAX;
+	b->ca_bytes_acked = 0;
 	return 0;
 }
 

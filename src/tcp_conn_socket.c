@@ -320,19 +320,29 @@ static pkt_result tcp_process_ack(struct pkt *p,
 
 				// cwnd growth
 				uint32_t mss = conn->snd_mss;
-				uint32_t growth = data_ackd > 2 * mss ? 2 * mss : data_ackd;
 				switch (sb->c_state) {
 				case CONG_AVOIDANCE:
-					sb->cwnd += growth * growth / sb->cwnd;
+					// byte counting (RFC 3465, RFC 5681 3.1) => one MSS per cwnd's
+					// worth of acked bytes = one MSS per round trip (assuming we send full cwnd, if less cwnd will correctly grow slower), however the
+					// peer splits its ACKs. any excess carries over
+					sb->ca_bytes_acked += data_ackd;
+					if (sb->ca_bytes_acked >= sb->cwnd) {
+						sb->ca_bytes_acked -= sb->cwnd;
+						sb->cwnd += mss;
+					}
 					break;
 				case SLOW_START:
-					sb->cwnd += growth;
-					if (sb->cwnd >= sb->ssthresh)
+					// at most 2 MSS per ACK (RFC 3465, L = 2)
+					sb->cwnd += data_ackd > 2 * mss ? 2 * mss : data_ackd;
+					if (sb->cwnd >= sb->ssthresh) {
 						sb->c_state = CONG_AVOIDANCE;
+						sb->ca_bytes_acked = 0;
+					}
 					break;
 				case FAST_RECOVERY:
 					sb->c_state = CONG_AVOIDANCE;
 					sb->cwnd = sb->ssthresh;
+					sb->ca_bytes_acked = 0;
 				}
 				conn->dup_ack_cnt = 0;
 
@@ -466,7 +476,10 @@ static pkt_result tcp_process_syn_sent(struct pkt *p,
 	conn->sack_enabled = seg->options->sack_permitted;
 	conn->snd_mss = tcp_effective_snd_mss(
 	    seg->options->mss_present, seg->options->mss, conn->rcv_mss, conn->ts_enabled);
-	conn->snd_buffer.cwnd = TCP_INIT_CWND_MSS_MULT * conn->snd_mss;
+	// RFC 5681 3.1: after a lost SYN the initial window is one segment
+	// (rto_timeouts is only reset in tcp_process_ack, below)
+	conn->snd_buffer.cwnd = conn->rto_timeouts > 0 ? conn->snd_mss
+						       : TCP_INIT_CWND_MSS_MULT * conn->snd_mss;
 	tcp_negotiate_wscale(conn, seg->options);
 	tcp_init_snd_wnd(conn,
 			 seg,
@@ -876,8 +889,11 @@ void rto_callback(void *c)
 	}
 	sb->c_state = SLOW_START;
 	sb->cwnd = conn->snd_mss;
-	// only adjust ssthresh on first timeout (counter already incremented above)
-	if (conn->rto_timeouts == 1) {
+	sb->ca_bytes_acked = 0;
+	// only adjust ssthresh on first timeout (counter already incremented above), and not for
+	// a lost SYN / SYN-ACK: a flight of one ghost byte would set it to 2 MSS, and the
+	// connection would skip slow start (RFC 5681 3.1 only shrinks the initial window then)
+	if (conn->rto_timeouts == 1 && !handshake) {
 		uint32_t flight = sb->snd_nxt - sb->snd_una;
 		sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
 	}
@@ -920,6 +936,7 @@ void fast_recovery(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 	uint32_t flight = sb->snd_nxt - sb->snd_una;
 	sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
 	sb->cwnd = sb->ssthresh + 3 * conn->snd_mss;
+	sb->ca_bytes_acked = 0;
 
 	sb->retransmit = true;
 	d->notify_TX_snd = true;
