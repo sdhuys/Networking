@@ -340,7 +340,7 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 		return 0;
 	printf("\n WRITING TO RCV BUFFER!!!!! \n\n");
 	uint32_t seg_seq = ntohl(seg->header->seq_num);
-	uint32_t data_seq = seg_seq; // data starts at seq; SYN/FIN handled at TCP layer
+	uint32_t data_seq = seg_seq + ((seg->header->flags & TCP_SYN) ? 1 : 0);; // data starts at seq; SYN/FIN handled at TCP layer
 	uint32_t rcv_nxt = b->rcv_nxt;
 	size_t data_len = seg->payload_len;
 	const unsigned char *data = seg->payload;

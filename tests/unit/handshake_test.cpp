@@ -1,10 +1,41 @@
-// Connection setup: passive and active open, option negotiation, SYN retransmission,
-// half-open limits and resets for closed ports.
+// Connection setup: passive and active open, the SYN_SENT checks, option negotiation,
+// SYN retransmission, half-open limits and resets for closed ports and listeners.
 
 #include "stack_fixture.hpp"
 
 class Handshake : public StackTest
 {
+      protected:
+	// the peer's side of a connect the stack has just started (its SYN is `syn`)
+	PeerConn peer_for(uint16_t local_port, uint16_t peer_port, const TcpSegment &syn,
+			  uint32_t peer_iss)
+	{
+		PeerConn c;
+		c.stack_port = local_port;
+		c.peer_port = peer_port;
+		c.peer_iss = c.peer_nxt = peer_iss;
+		c.stack_iss = syn.seq;
+		c.stack_nxt = syn.seq + 1;
+		return c;
+	}
+
+	void send_synack(PeerConn &c, std::vector<uint8_t> payload = {})
+	{
+		TcpSegment sa = seg_for(c, SYN | ACK);
+		sa.opts = linux_syn_options();
+		sa.payload = std::move(payload);
+		inject(sa);
+		c.peer_nxt += 1 + (uint32_t)sa.payload.size();
+	}
+
+	static void expect_plain_rst(const TcpSegment &r, uint32_t seq)
+	{
+		EXPECT_EQ(r.flags, RST) << "RST only, no ACK: " << r.describe();
+		EXPECT_EQ(r.seq, seq) << "seq = SEG.ACK";
+		EXPECT_FALSE(r.opts.ts.has_value()) << "no options on the RST";
+		EXPECT_FALSE(r.opts.mss.has_value());
+		EXPECT_TRUE(r.opts.sacks.empty());
+	}
 };
 
 TEST_F(Handshake, PassiveOpenSynAckCarriesOurOptions)
@@ -221,6 +252,107 @@ TEST_F(Handshake, ConnectGivesUpAfterSynRetries)
 	drain_out();
 }
 
+// ---- SYN_SENT (RFC 9293 3.10.7.3): the ACK field is checked before anything else is
+// trusted. An unacceptable ACK gets a RST (unless the segment is a RST) and changes nothing; a
+// RST counts only with an acceptable ACK, whatever its sequence number; a segment with neither
+// SYN nor RST is dropped.
+
+// A SYN-ACK that acks something other than our SYN gets a RST and changes nothing: the real
+// SYN-ACK that follows (with a different ISS) still completes the connect, with its own ISS.
+TEST_F(Handshake, SynAckWithWrongAckGetsRstAndChangesNothing)
+{
+	Pending<int> connect([this] { return th_connect(st, 50010, PEER_IP, 90); });
+	TcpSegment syn = wait_out("SYN");
+
+	PeerConn bogus = peer_for(50010, 90, syn, 5000);
+	bogus.stack_nxt = syn.seq + 1000; // not our SYN
+	TcpSegment bad = seg_for(bogus, SYN | ACK);
+	bad.opts = linux_syn_options();
+	inject(bad);
+	expect_plain_rst(next_out("RST for the bad SYN-ACK"), syn.seq + 1000);
+	EXPECT_FALSE(connect.wait(50).has_value()) << "connect must still be waiting";
+
+	PeerConn c = peer_for(50010, 90, syn, 9000);
+	send_synack(c);
+	TcpSegment ack = next_out("ACK of the real SYN-ACK");
+	EXPECT_EQ(ack.flags, ACK);
+	EXPECT_EQ(ack.seq, syn.seq + 1);
+	EXPECT_EQ(ack.ack, 9001u) << "irs from the real SYN-ACK, not the bogus one";
+	auto fd = connect.wait(2000);
+	ASSERT_TRUE(fd.has_value() && *fd >= 0);
+}
+
+// A bare ACK with a wrong ACK number also gets a RST, and the connect still completes.
+TEST_F(Handshake, BareAckWithWrongAckGetsRst)
+{
+	Pending<int> connect([this] { return th_connect(st, 50011, PEER_IP, 91); });
+	TcpSegment syn = wait_out("SYN");
+
+	PeerConn c = peer_for(50011, 91, syn, 7000);
+	c.stack_nxt = syn.seq + 500;
+	peer_send(c, ACK);
+	expect_plain_rst(next_out("RST for the bad ACK"), syn.seq + 500);
+
+	c.stack_nxt = syn.seq + 1;
+	send_synack(c);
+	EXPECT_EQ(next_out("ACK of the SYN-ACK").ack, 7001u);
+	auto fd = connect.wait(2000);
+	ASSERT_TRUE(fd.has_value() && *fd >= 0);
+}
+
+// A RST that acks our SYN refuses the connection, whatever its sequence number. (The
+// existing ActiveOpenRefusedByRst uses sequence number 0, which passed even before the fix.)
+TEST_F(Handshake, RstWithRightAckRefusesWhateverItsSeq)
+{
+	Pending<int> connect([this] { return th_connect(st, 50012, PEER_IP, 92); });
+	TcpSegment syn = wait_out("SYN");
+
+	PeerConn c = peer_for(50012, 92, syn, 123456);
+	peer_send(c, RST | ACK);
+	auto r = connect.wait(2000);
+	ASSERT_TRUE(r.has_value());
+	EXPECT_EQ(*r, -2) << "connect returns -2 when the connection is refused";
+	EXPECT_FALSE(exists(c));
+	expect_nothing_out("never reply to a RST");
+}
+
+// A RST without an ACK is ignored in SYN_SENT; the connect still completes.
+TEST_F(Handshake, RstWithoutAckIsIgnored)
+{
+	Pending<int> connect([this] { return th_connect(st, 50013, PEER_IP, 93); });
+	TcpSegment syn = wait_out("SYN");
+
+	PeerConn c = peer_for(50013, 93, syn, 0);
+	peer_send(c, RST);
+	expect_nothing_out("never reply to a RST");
+	EXPECT_FALSE(connect.wait(50).has_value()) << "connect gave up on a RST without ACK";
+	EXPECT_TRUE(exists(c));
+
+	c.peer_iss = c.peer_nxt = 4000;
+	send_synack(c);
+	EXPECT_EQ(next_out("ACK of the SYN-ACK").ack, 4001u);
+	auto fd = connect.wait(2000);
+	ASSERT_TRUE(fd.has_value() && *fd >= 0);
+}
+
+// Data on the SYN-ACK is kept and delivered once the connection is established.
+TEST_F(Handshake, DataOnTheSynAckIsDelivered)
+{
+	Pending<int> connect([this] { return th_connect(st, 50014, PEER_IP, 94); });
+	TcpSegment syn = wait_out("SYN");
+
+	PeerConn c = peer_for(50014, 94, syn, 6000);
+	std::vector<uint8_t> data = pattern(100);
+	send_synack(c, data);
+	TcpSegment ack = next_out("ACK of the SYN-ACK and its data");
+	EXPECT_EQ(ack.ack, 6001u + 100) << "the data is acknowledged with the SYN";
+
+	auto fd = connect.wait(2000);
+	ASSERT_TRUE(fd.has_value() && *fd >= 0);
+	c.fd = *fd;
+	EXPECT_EQ(app_read(c, 100), data);
+}
+
 TEST_F(Handshake, SynAckRetransmittedUntilFinalAck)
 {
 	listen(9000);
@@ -390,4 +522,41 @@ TEST_F(Handshake, FinWithoutAckToListenerIsDropped)
 	n.peer_nxt = 77;
 	peer_send(n, FIN);
 	expect_nothing_out("RFC 9293 3.10.7.2: LISTEN drops segments without SYN or ACK");
+}
+
+TEST_F(Handshake, BareAckOfOurSynDoesNotHangTheConnect)
+{
+	Pending<int> connect([this] { return th_connect(st, 50004, PEER_IP, 83); });
+	TcpSegment syn = wait_out("SYN");
+	PeerConn s;
+	s.stack_port = 50004;
+	s.peer_port = 83;
+	s.peer_iss = s.peer_nxt = 7000;
+	s.stack_nxt = syn.seq + 1;
+	peer_send(s, ACK); // acks our SYN, but no SYN of its own
+	drain_out();
+	TcpSegment sa = seg_for(s, SYN | ACK);
+	sa.opts = linux_syn_options();
+	inject(sa);
+	auto fd = connect.wait(2000);
+	EXPECT_TRUE(fd.has_value() && *fd >= 0)
+	    << "the SYN-ACK after a bare ACK must complete the handshake";
+	if (!fd)
+		connect.wait(60000); // let it give up so the thread ends
+}
+
+TEST_F(Handshake, RstWithWrongAckInSynSentIsIgnored)
+{
+	Pending<int> connect([this] { return th_connect(st, 50003, PEER_IP, 82); });
+	TcpSegment syn = wait_out("SYN");
+	PeerConn s;
+	s.stack_port = 50003;
+	s.peer_port = 82;
+	s.stack_nxt = syn.seq + 1000; // not our SYN
+	peer_send(s, RST | ACK);
+	EXPECT_FALSE(connect.wait(50).has_value()) << "connect gave up on an unacceptable RST";
+	EXPECT_TRUE(exists(s));
+	s.stack_nxt = syn.seq + 1; // now the right one, so the connect thread ends
+	peer_send(s, RST | ACK);
+	connect.wait(2000);
 }

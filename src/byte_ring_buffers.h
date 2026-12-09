@@ -33,7 +33,7 @@ struct byte_reassembly_rcv_buffer {
 						   // want to report, newest first. (RFC 2018)
 	uint8_t sack_recent_count; // max 4
 	struct ooo_seg dsack;	   // range that arrived twice, reported once
-	bool dsack_pending;		// can get set even when sack not enabled, not ideal but harmless
+	bool dsack_pending;	   // can get set even when sack not enabled, not ideal but harmless
 
 	uint16_t rcv_wnd;   // our last advertised rcv_window
 	uint8_t rcv_wscale; // our scale

@@ -366,6 +366,76 @@ static pkt_result tcp_process_ack(struct pkt *p,
 	return TCP_ACK_PROCESSED;
 }
 
+// process tcp segment when conn in state SYN_SENT
+static pkt_result tcp_process_syn_sent(struct pkt *p,
+				       struct tcp_segment *seg,
+				       struct tcp_ipv4_conn *conn,
+				       struct tcp_deferred_work *out_d)
+{
+	uint32_t seg_seq = ntohl(seg->header->seq_num);
+	uint32_t seg_ack = ntohl(seg->header->ack_num);
+	uint16_t flags = seg->header->flags;
+
+	// ACK must acknowledge our SYN
+	if (flags & TCP_ACK) {
+		bool ack_ok = tcp_seq_after(seg_ack, conn->iss)
+			      && tcp_seq_before_eq(seg_ack, conn->snd_buffer.snd_nxt);
+		if (!ack_ok) {
+			if (flags & TCP_RST)
+				return INVALID_RST_DROPPED;
+			tcp_build_rst_reply(p, seg); // <SEQ=SEG.ACK><CTL=RST>
+			out_d->pkt_snd_now = p;
+			retain_pkt(p); // released when the deferred work runs
+			return TCP_SYN_SENT_BAD_ACK_RST_SENT;
+		}
+	}
+
+	// RST only with an acceptable ACK (checked above), seq number is irrelevant
+	if (flags & TCP_RST) {
+		if (!(flags & TCP_ACK))
+			return INVALID_RST_DROPPED;
+		out_d->abort = true;
+		return TCP_CONN_REFUSED;
+	}
+
+	// neither SYN nor RST => drop (bare ACK of our SYN would otherwise hang the connect)
+	if (!(flags & TCP_SYN))
+		return TCP_SYN_SENT_SEG_DROPPED;
+
+	// connection is go, init
+	conn->irs = seg_seq;
+	tcp_init_rcv_nxt(conn, seg_seq);
+	conn->ts_enabled = seg->options->ts_present;
+	if (conn->ts_enabled)
+		conn->ts_recent = seg->options->tsval;
+	conn->sack_enabled = seg->options->sack_permitted;
+	conn->snd_mss = tcp_effective_snd_mss(
+	    seg->options->mss_present, seg->options->mss, conn->rcv_mss, conn->ts_enabled);
+	conn->snd_buffer.cwnd = TCP_INIT_CWND_MSS_MULT * conn->snd_mss;
+	tcp_negotiate_wscale(conn, seg->options);
+	tcp_init_snd_wnd(conn,
+			 seg,
+			 (flags & TCP_ACK) ? seg_ack : conn->iss); // in case of simultaneous open
+								   // (no ACK), use ISS to init
+	conn->rcv_buffer.rcv_wnd = calc_rcv_wnd_sws(conn);
+
+	// simultaneous open: received SYN while expecting SYN-ACK
+	// trigger SYN-retransmission, SYN_RECEIVED state will
+	// append ACK
+	if (!(flags & TCP_ACK)) {
+		tcp_set_state_locked(conn, SYN_RECEIVED, out_d);
+		tcp_resend_syn_deferred(conn, out_d);
+		return TCP_SIMULTANEOUS_OPEN;
+	}
+
+	// SYN-ACK the ACK is known to be good, so the normal ACK processing finishes the
+	// handshake (snd_una past our SYN, ESTABLISHED)
+	pkt_result ack_r = tcp_process_ack(p, seg, conn, out_d, false);
+	if (ack_r != TCP_ACK_PROCESSED)
+		return ack_r;
+	return TCP_SYN_ACK_ACCEPTED;
+}
+
 // caller must hold conn->lock execute deferred work after unlocking
 pkt_result process_tcp_segment(struct pkt *p,
 			       struct tcp_segment *seg,
@@ -385,129 +455,102 @@ pkt_result process_tcp_segment(struct pkt *p,
 	struct tcp_context *ctx = (struct tcp_context *)conn->tcp_layer->context;
 	struct timer_manager *tmgr = ctx->timer_mgr;
 
-	if (conn->state != SYN_SENT
-	    && !tcp_seg_acceptable(seg_seq, s_len, rcv_next, scaled_rcv_wnd)) {
-		if (flags & TCP_RST)
-			return TCP_SEG_OUT_OF_WNDW_RANGE; // drop, never reply to an RST
+	bool immediate_ack = false;
 
-		if (s_len > 0 && (flags & TCP_SYN) && !(flags & TCP_ACK)
-		    && conn->state == SYN_RECEIVED
-		    && seg_seq == conn->irs) { // duplicate SYN: retrigger SYN-ACK sending
-			tcp_resend_syn_deferred(conn, out_d);
-			return RCOV_SYN_ACK_TO_SND_BUFFER;
+	if (conn->state == SYN_SENT) {
+		pkt_result r = tcp_process_syn_sent(p, seg, conn, out_d);
+		if (r != TCP_SYN_ACK_ACCEPTED)
+			return r;
+		immediate_ack = true; // ACK the SYN-ACK
+	} else {
+		// acceptability test
+		if (!tcp_seg_acceptable(seg_seq, s_len, rcv_next, scaled_rcv_wnd)) {
+			if (flags & TCP_RST)
+				return TCP_SEG_OUT_OF_WNDW_RANGE; // drop, never reply to an RST
+
+			if (s_len > 0 && (flags & TCP_SYN) && !(flags & TCP_ACK)
+			    && conn->state == SYN_RECEIVED
+			    && seg_seq == conn->irs) { // duplicate SYN: retrigger SYN-ACK sending
+				tcp_resend_syn_deferred(conn, out_d);
+				return RCOV_SYN_ACK_TO_SND_BUFFER;
+			}
+
+			if (scaled_rcv_wnd == 0 && (flags & TCP_ACK)) {
+				bool count_dupacks = tcp_seq_after_eq(
+				    seg_seq,
+				    rcv_next); // don't count window probes or keepalives as
+					       // dupeacks
+				pkt_result ack_r = tcp_process_ack(
+				    p,
+				    seg,
+				    conn,
+				    out_d,
+				    count_dupacks); // process the ACK, drop the data
+				if (ack_r != TCP_ACK_PROCESSED)
+					return ack_r;
+			}
+
+			// our previous ACK lost, restart timer
+			if (conn->state == TIME_WAIT && flags & TCP_FIN)
+				start_timer(tmgr, conn->time_wait_timer, TCP_TIMEWAIT_MS);
+
+			// rate limit ACKS sent on unacceptable segments, prevents attacker spam
+			// resulting in high traffic & ACK loops on desyncd peers. exemptions:
+			// zero-window probe replies, TIME_WAIT FIN replies, and recent duplicates
+
+			bool recent_dup = s_len > 0 && !(flags & TCP_SYN)
+					  && tcp_seq_before_eq(seg_seq + s_len,
+							       rcv_next) // entirely old
+					  && tcp_seq_after(
+					      seg_seq + s_len,
+					      rcv_next - conn->rcv_buffer.capacity); // but recent
+
+			if (recent_dup && conn->sack_enabled && seg->payload_len > 0) {
+				conn->rcv_buffer.dsack_pending = true;
+				conn->rcv_buffer.dsack = (struct ooo_seg){
+				    .start_seq = seg_seq, .end_seq = seg_seq + seg->payload_len};
+			}
+
+			bool exempt = (scaled_rcv_wnd == 0
+				       || (conn->state == TIME_WAIT && (flags & TCP_FIN))
+				       || recent_dup);
+			return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
+				   ? TCP_SEG_OUT_WNDW_RNG_ACK_SNT
+				   : TCP_SEG_OUT_OF_WNDW_RANGE;
 		}
 
-		if (scaled_rcv_wnd == 0 && (flags & TCP_ACK)) {
-			bool count_dupacks = tcp_seq_after_eq(
-			    seg_seq,
-			    rcv_next); // don't count window probes or keepalives as dupeacks
-			pkt_result ack_r = tcp_process_ack(
-			    p, seg, conn, out_d, count_dupacks); // process the ACK, drop the data
-			if (ack_r != TCP_ACK_PROCESSED)
-				return ack_r;
-		}
+		// update ts_recent only from the segment our last ACK was waiting for
+		// (ts values also uint32, same wraparound logic as seq values)
+		if (conn->ts_enabled && seg->options->ts_present && !(flags & TCP_RST)
+		    && tcp_seq_after_eq(seg->options->tsval, conn->ts_recent)
+		    && tcp_seq_before_eq(seg_seq, conn->last_ack_sent))
+			conn->ts_recent = seg->options->tsval;
 
-		// our previous ACK lost, restart timer
-		if (conn->state == TIME_WAIT && flags & TCP_FIN)
-			start_timer(tmgr, conn->time_wait_timer, TCP_TIMEWAIT_MS);
-
-		// rate limit ACKS sent on unacceptable segments, prevents attacker spam resulting
-		// in high traffic & ACK loops on desyncd peers.
-		// exemptions: zero-window probe replies, TIME_WAIT FIN replies,
-		// and recent duplicates
-
-		bool recent_dup = s_len > 0 && !(flags & TCP_SYN)
-				  && tcp_seq_before_eq(seg_seq + s_len, rcv_next) // entirely old
-				  && tcp_seq_after(seg_seq + s_len,
-						   rcv_next
-						       - conn->rcv_buffer.capacity); // but recent
-
-		if (recent_dup && conn->sack_enabled && seg->payload_len > 0) {
-			conn->rcv_buffer.dsack_pending = true;
-			conn->rcv_buffer.dsack = (struct ooo_seg){
-			    .start_seq = seg_seq, .end_seq = seg_seq + seg->payload_len};
-		}
-
-		bool exempt = (scaled_rcv_wnd == 0
-			       || (conn->state == TIME_WAIT && (flags & TCP_FIN)) || recent_dup);
-		return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
-			   ? TCP_SEG_OUT_WNDW_RNG_ACK_SNT
-			   : TCP_SEG_OUT_OF_WNDW_RANGE;
-	}
-
-	// update ts_recent only from the segment our last ACK was waiting for
-	// (ts values also uint32, same wraparound logic as seq values)
-	if (conn->ts_enabled && seg->options->ts_present && !(flags & TCP_RST)
-	    && tcp_seq_after_eq(seg->options->tsval, conn->ts_recent)
-	    && tcp_seq_before_eq(seg_seq, conn->last_ack_sent))
-		conn->ts_recent = seg->options->tsval;
-
-	// RST processing
-	if (flags & TCP_RST) {
-		if (seg_seq == rcv_next) {
-			out_d->abort = true;
-			return INC_RST_CONN_DEAD;
-		}
-		// per RFC 5961
-		if (conn->state != SYN_SENT) {
+		// RST processing
+		if (flags & TCP_RST) {
+			if (seg_seq == rcv_next) {
+				out_d->abort = true;
+				return INC_RST_CONN_DEAD;
+			}
 			return tcp_send_ratelimited_ack(p, conn, out_d, false)
 				   ? INC_RST_CHALL_ACK_SENT
 				   : TCP_CHALLENGE_ACK_SUPPRESSED;
 		}
-		return INVALID_RST_DROPPED;
-	}
 
-	bool immediate_ack = false;
-	// SYN handling
-	if (flags & TCP_SYN) {
-		immediate_ack = true;
-		if (conn->state == SYN_SENT) {
-			// init connection
-			conn->irs = seg_seq;
-			tcp_init_rcv_nxt(conn, seg_seq);
-			conn->ts_enabled = seg->options->ts_present;
-			if (conn->ts_enabled)
-				conn->ts_recent = seg->options->tsval;
-			conn->sack_enabled = seg->options->sack_permitted;
-			conn->snd_mss = tcp_effective_snd_mss(seg->options->mss_present,
-							      seg->options->mss,
-							      conn->rcv_mss,
-							      conn->ts_enabled);
-			conn->snd_buffer.cwnd = TCP_INIT_CWND_MSS_MULT * conn->snd_mss;
-			tcp_negotiate_wscale(conn, seg->options);
-			tcp_init_snd_wnd(conn,
-					 seg,
-					 (flags & TCP_ACK)
-					     ? seg_ack
-					     : conn->iss); // in case of simultaneous open (no ACK),
-							   // use ISS to init
-			conn->rcv_buffer.rcv_wnd = calc_rcv_wnd_sws(conn);
-
-			if (!(flags & TCP_ACK)) {
-				// simultaneous open: received SYN while expecting SYN-ACK
-				// trigger SYN-retransmission, SYN_RECEIVED state will
-				// append ACK
-				tcp_set_state_locked(conn, SYN_RECEIVED, out_d);
-				tcp_resend_syn_deferred(conn, out_d);
-				return TCP_SIMULTANEOUS_OPEN;
-			}
-			// else (SYN-ACK) => fallthrough to ACK processing below to finalise
-			// handshake
-
-		} else {
+		// unexpected SYN
+		if (flags & TCP_SYN)
 			// unexpected SYN in already synchronised session
 			return tcp_send_ratelimited_ack(p, conn, out_d, false)
 				   ? SYN_CHALL_ACK_SENT
 				   : TCP_CHALLENGE_ACK_SUPPRESSED;
+
+		// ACK processing
+		if (flags & TCP_ACK) {
+			pkt_result ack_r = tcp_process_ack(p, seg, conn, out_d, true);
+			if (ack_r != TCP_ACK_PROCESSED)
+				return ack_r;
 		}
 	}
-
-	if (flags & TCP_ACK) {
-		pkt_result ack_r = tcp_process_ack(p, seg, conn, out_d, true);
-		if (ack_r != TCP_ACK_PROCESSED)
-			return ack_r;
-	}
-
 	// data handling: trimming is done by rcv_buffer_write_tcp_segment
 	if (tcp_state_accepts_data(conn->state) && seg->payload_len > 0) {
 		rcv_buffer_write_tcp_segment(&conn->rcv_buffer, seg, &immediate_ack);

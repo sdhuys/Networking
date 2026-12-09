@@ -69,49 +69,6 @@ TEST_F(OpenFinding, DISABLED_F33_DataFlowsIntoASmallWindow)
 	    << "fill the 500-byte window (RFC 1122 4.2.3.4: usable window >= half the max)";
 }
 
-// Finding 27: in SYN_SENT a RST is acceptable only if it acknowledges our SYN
-// (RFC 9293 3.10.7.3). This one acks something else and must be ignored.
-TEST_F(OpenFinding, DISABLED_F27_RstWithWrongAckInSynSentIsIgnored)
-{
-	Pending<int> connect([this] { return th_connect(st, 50003, PEER_IP, 82); });
-	TcpSegment syn = wait_out("SYN");
-	PeerConn s;
-	s.stack_port = 50003;
-	s.peer_port = 82;
-	s.stack_nxt = syn.seq + 1000; // not our SYN
-	peer_send(s, RST | ACK);
-	EXPECT_FALSE(connect.wait(50).has_value()) << "connect gave up on an unacceptable RST";
-	EXPECT_TRUE(exists(s));
-	s.stack_nxt = syn.seq + 1; // now the right one, so the connect thread ends
-	peer_send(s, RST | ACK);
-	connect.wait(2000);
-}
-
-// Finding 27 (second part): a bare ACK of our SYN, without a SYN, must be dropped
-// (RFC 9293 3.10.7.3: "if [...] neither the SYN or RST bits is set, drop the segment").
-// Today it marks the SYN as acked, so the real SYN-ACK that follows is a duplicate ACK and
-// the connection never completes.
-TEST_F(OpenFinding, DISABLED_F27_BareAckOfOurSynDoesNotHangTheConnect)
-{
-	Pending<int> connect([this] { return th_connect(st, 50004, PEER_IP, 83); });
-	TcpSegment syn = wait_out("SYN");
-	PeerConn s;
-	s.stack_port = 50004;
-	s.peer_port = 83;
-	s.peer_iss = s.peer_nxt = 7000;
-	s.stack_nxt = syn.seq + 1;
-	peer_send(s, ACK); // acks our SYN, but no SYN of its own
-	drain_out();
-	TcpSegment sa = seg_for(s, SYN | ACK);
-	sa.opts = linux_syn_options();
-	inject(sa);
-	auto fd = connect.wait(2000);
-	EXPECT_TRUE(fd.has_value() && *fd >= 0)
-	    << "the SYN-ACK after a bare ACK must complete the handshake";
-	if (!fd)
-		connect.wait(60000); // let it give up so the thread ends
-}
-
 // ---- finding 25: congestion control (RFC 5681, RFC 6582) ----
 
 class OpenCongestion : public OpenFinding
