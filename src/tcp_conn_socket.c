@@ -322,9 +322,11 @@ static pkt_result tcp_process_ack(struct pkt *p,
 				uint32_t mss = conn->snd_mss;
 				switch (sb->c_state) {
 				case CONG_AVOIDANCE:
-					// byte counting (RFC 3465, RFC 5681 3.1) => one MSS per cwnd's
-					// worth of acked bytes = one MSS per round trip (assuming we send full cwnd, if less cwnd will correctly grow slower), however the
-					// peer splits its ACKs. any excess carries over
+					// byte counting (RFC 3465, RFC 5681 3.1) => one MSS per
+					// cwnd's worth of acked bytes = one MSS per round trip
+					// (assuming we send full cwnd, if less cwnd will correctly
+					// grow slower), however the peer splits its ACKs. 
+					// any excess carries over
 					sb->ca_bytes_acked += data_ackd;
 					if (sb->ca_bytes_acked >= sb->cwnd) {
 						sb->ca_bytes_acked -= sb->cwnd;
