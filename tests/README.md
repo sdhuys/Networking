@@ -146,7 +146,7 @@ All scenarios pass. The rates say how well recovery works:
 | Scenario | Rate | Limited by |
 |---|---|---|
 | clean scenarios | ~10 MB/s | the TAP link |
-| `loss_from_stack` (the stack drops 3% of what it sends) | ~2 MB/s | most losses still wait for the RTO: one retransmission per loss event, no NewReno (finding 25c, 25d); the benchmark for the stack as a sender. Was 0.06–0.18 MB/s with a fixed 1 s RTO, 0.7–0.9 MB/s with RTT estimation |
+| `loss_from_stack` (the stack drops 3% of what it sends) | 1.5–3.9 MB/s | the benchmark for the stack as a sender. SACK recovery resends every lost hole in one round trip and go-back-N follows an RTO. Was 0.06–0.18 MB/s with a fixed 1 s RTO, 0.7–0.9 MB/s with RTT estimation; on the same machine as these runs, 0.3–0.9 MB/s before loss recovery (25c, 25d) |
 | `delay_stack_server` (20 ± 5 ms jitter, which reorders) | 2–3.5 MB/s | Linux's ramp-up after recovery; was 0.41 MB/s before the stack sent D-SACKs |
 | `reorder_to_stack` (a quarter of the packets skip a 10 ms delay) | 0.9–3.4 MB/s | Linux treats reordering by a full round trip as loss, even with D-SACKs; a regression check, not a benchmark |
 
@@ -154,8 +154,7 @@ Rates vary between runs when netem adds randomness; compare several runs.
 
 ## Disabled tests: open review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 25 (c and
-d), 32 and 33. Each describes the RFC behaviour and fails on current main for the reason the
+`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 32 and 33. Each describes the RFC behaviour and fails on current main for the reason the
 finding gives, so they're disabled (`DISABLED_` prefix).
 
 Run them once, without changing code, on the binary directly (`ctest` and `check` only list them
@@ -163,7 +162,7 @@ as "Not Run (Disabled)"):
 
 ```sh
 ./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='Open*'
-./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F25c*'   # one finding
+./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F32*'   # one finding
 ```
 
 When you fix a finding and its test passes, enable it for good: remove the `DISABLED_` prefix and
@@ -176,7 +175,7 @@ far:
 | 22 | `close_test.cpp` |
 | 23 | `timestamps_test.cpp` |
 | 24 | `rtt_test.cpp` |
-| 25a, 25b | `congestion_test.cpp` |
+| 25a, 25b, 25c, 25d | `congestion_test.cpp` |
 | 27 | `handshake_test.cpp` |
 | 28 | `handshake_test.cpp`, `cookie_test.cpp` |
 | 30 | `network_test.cpp` |
@@ -242,7 +241,8 @@ tests/
                timestamps     which TSval the stack echoes (RFC 7323)
                rtt            RTT estimation and the RTO (RFC 6298, Karn)
                congestion     ssthresh after a loss, cwnd growth, the initial window after a
-                              lost SYN (RFC 5681, RFC 3465)
+                              lost SYN (RFC 5681, RFC 3465); loss recovery: SACK (RFC 6675),
+                              NewReno (RFC 6582), go-back-N after an RTO
                dsack          D-SACK for duplicate segments (RFC 2883)
                network        ARP retries and flushing, routing via a gateway, IPv4 options and
                               length, UDP checksums

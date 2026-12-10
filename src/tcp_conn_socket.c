@@ -78,7 +78,9 @@ void abort_tcp_conn(struct tcp_ipv4_conn *conn)
 static void tcp_resend_syn_deferred(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	sb->retransmit = true; // retransmitting from snd_una = the SYN
+	// everything outstanding (the SYN) counts as lost: the TX path resends from snd_una
+	sb->recover = sb->snd_nxt;
+	sb->rxt_nxt = sb->snd_una;
 	d->notify_TX_snd = true;
 }
 
@@ -325,7 +327,7 @@ static pkt_result tcp_process_ack(struct pkt *p,
 					// byte counting (RFC 3465, RFC 5681 3.1) => one MSS per
 					// cwnd's worth of acked bytes = one MSS per round trip
 					// (assuming we send full cwnd, if less cwnd will correctly
-					// grow slower), however the peer splits its ACKs. 
+					// grow slower), however the peer splits its ACKs.
 					// any excess carries over
 					sb->ca_bytes_acked += data_ackd;
 					if (sb->ca_bytes_acked >= sb->cwnd) {
@@ -342,8 +344,37 @@ static pkt_result tcp_process_ack(struct pkt *p,
 					}
 					break;
 				case FAST_RECOVERY:
-					sb->c_state = CONG_AVOIDANCE;
-					sb->cwnd = sb->ssthresh;
+					if (tcp_seq_before(seg_ack, sb->recover)) {
+						// partial ACK: more holes to recover.
+						// withouth SACK no pipe accounting for cwnd =>
+						// (over)deflate by what this ACK covered + add back
+						// one MSS for the retransmitted segment (it didn't
+						// inflate the cwnd)(RFC 6582 3.2, step 3)
+						if (!conn->sack_enabled) {
+							sb->cwnd = sb->cwnd > data_ackd
+								       ? sb->cwnd - data_ackd
+								       : 0;
+							if (data_ackd >= mss)
+								sb->cwnd += mss;
+							if (sb->cwnd < mss)
+								sb->cwnd = mss;
+						}
+						break;
+					}
+					// full ACK: recovery is over. min() so that little data in
+					// flight doesn't let ssthresh go out in one burst; below
+					// ssthresh, slow start ramps up paced by ACKs (RFC 6582)
+					{
+						uint32_t flight = sb->snd_nxt - sb->snd_una;
+						uint32_t one_more_seg =
+						    (flight > mss ? flight : mss)
+						    + mss; // cwnd that allows one new segment now
+						sb->cwnd = sb->ssthresh < one_more_seg
+							       ? sb->ssthresh
+							       : one_more_seg;
+					}
+					sb->c_state = sb->cwnd < sb->ssthresh ? SLOW_START
+									      : CONG_AVOIDANCE;
 					sb->ca_bytes_acked = 0;
 				}
 				conn->dup_ack_cnt = 0;
@@ -374,11 +405,25 @@ static pkt_result tcp_process_ack(struct pkt *p,
 				   sb->snd_wnd == prev_peer_wnd) { // window unchanged (RFC 5681, 2)
 				switch (sb->c_state) {
 				case FAST_RECOVERY:
-					sb->cwnd += conn->snd_mss;
+					// Reno: each further duplicate ACK is one more segment out
+					// of the network (inflating by mss is an approximation, we
+					// don't know how much we sent/was received) With SACK the
+					// blocks lower pipe instead, no need for cwnd inflation
+					if (!conn->sack_enabled)
+						sb->cwnd += conn->snd_mss;
+					// possibly new room to send: new data, or with SACK now
+					// hole marked as lost => retransmit
+					out_d->notify_TX_snd = true;
 					break;
 				default:
 					conn->dup_ack_cnt++;
-					if (conn->dup_ack_cnt == 3)
+					// only a loss in data sent after the last recovery point
+					// starts a new recovery: otherwise duplicate ACKs for older
+					// data (after an RTO, go-back-N resends what the peer may
+					// already have) would cut the window a second time for one
+					// loss event (RFC 6582 3.2, step 1)
+					if (conn->dup_ack_cnt == 3
+					    && tcp_seq_after_eq(seg_ack, sb->recover))
 						fast_recovery(conn, out_d);
 					break;
 				}
@@ -889,6 +934,17 @@ void rto_callback(void *c)
 			return;
 		}
 	}
+
+	printf("RTO una=%u nxt=%u flight_segs=%u in_rec=%d fast=%d rto_ms=%u dupacks=%u sacked_segs=%u\n",
+	       sb->snd_una,
+	       sb->snd_nxt,
+	       (sb->snd_nxt - sb->snd_una + conn->snd_mss - 1) / conn->snd_mss,
+	       sndbuf_in_recovery(sb),
+	       sb->c_state == FAST_RECOVERY,
+	       conn->rto_interval,
+	       (unsigned)conn->dup_ack_cnt,
+	       (uint32_t)get_sacked_bytes_count(sb) / conn->snd_mss);
+
 	sb->c_state = SLOW_START;
 	sb->cwnd = conn->snd_mss;
 	sb->ca_bytes_acked = 0;
@@ -900,7 +956,11 @@ void rto_callback(void *c)
 		sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
 	}
 
-	sb->retransmit = true;
+	// go-back-N (RFC 5681 3.1, RFC 6582 4): everything outstanding considered lost
+	sb->recover = sb->snd_nxt;
+	sb->rxt_nxt = sb->snd_una;
+	sb->sack_blocks_count = 0;
+
 	conn->rto_interval *= 2;
 	if (conn->rto_interval > TCP_MAX_RTO_MS)
 		conn->rto_interval = TCP_MAX_RTO_MS;
@@ -937,10 +997,15 @@ void fast_recovery(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 	sb->c_state = FAST_RECOVERY;
 	uint32_t flight = sb->snd_nxt - sb->snd_una;
 	sb->ssthresh = flight / 2 > 2 * conn->snd_mss ? flight / 2 : 2 * conn->snd_mss;
-	sb->cwnd = sb->ssthresh + 3 * conn->snd_mss;
+	// with SACK, pipe already leaves out what the duplicate ACKs reported (RFC 6675)
+	// without, Reno's inflation stands in for the 3 segments that left the network (triggered
+	// dupe ACKS)
+	sb->cwnd = conn->sack_enabled ? sb->ssthresh : sb->ssthresh + 3 * conn->snd_mss;
 	sb->ca_bytes_acked = 0;
 
-	sb->retransmit = true;
+	// recovery lasts until everything sent so far is acked
+	sb->recover = sb->snd_nxt;
+	sb->rxt_nxt = sb->snd_una;
 	d->notify_TX_snd = true;
 }
 
@@ -950,6 +1015,8 @@ void client_init_tcp_connection(struct tcp_ipv4_conn *conn)
 	conn->iss = iss;
 	conn->snd_buffer.snd_nxt = iss;
 	conn->snd_buffer.snd_una = iss;
+	conn->snd_buffer.recover = iss; // no recovery yet; the first loss is always after it
+	conn->snd_buffer.rxt_nxt = iss;
 
 	conn->ece_enabled = false;
 	conn->wscale_enabled = true;
@@ -971,6 +1038,8 @@ void server_init_tcp_connection(struct tcp_ipv4_conn *conn, struct tcp_segment *
 	tcp_init_rcv_nxt(conn, conn->irs); // drop any data in the SYN, peer will resend
 	conn->snd_buffer.snd_nxt = iss;
 	conn->snd_buffer.snd_una = iss;
+	conn->snd_buffer.recover = iss; // no recovery yet; the first loss is always after it
+	conn->snd_buffer.rxt_nxt = iss;
 	tcp_init_snd_wnd(conn, seg, iss);
 
 	struct tcp_options *opt = seg->options;
@@ -1063,8 +1132,7 @@ void tcp_init_packet_addresses(struct pkt *pkt, struct tcp_ipv4_conn *conn)
 void write_pkt_tcp_general_metadata(struct tcp_ipv4_conn *conn, struct pkt *p)
 {
 	tcp_init_packet_addresses(p, conn);
-	p->tcp_seq = conn->snd_buffer.retransmit ? conn->snd_buffer.snd_una
-						 : conn->snd_buffer.snd_nxt;
+	p->tcp_seq = conn->snd_buffer.snd_nxt; // create_tcp_packet sets its own
 	p->tcp_ack = conn->rcv_buffer.rcv_nxt;
 	conn->last_ack_sent = p->tcp_ack;
 
@@ -1289,6 +1357,7 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	if (!p)
 		return NULL;
 	write_pkt_tcp_general_metadata(conn, p);
+	p->tcp_seq = (uint32_t)seq;
 
 	size_t payload_len = seq_len;
 
@@ -1337,13 +1406,16 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 
 	p->offset = PKT_SIZE - p->len;
 	size_t data_offset = PKT_SIZE - payload_len;
-	read_from_snd_buff(&conn->snd_buffer, p->data + data_offset, payload_len);
+	// a SYN occupies the first sequence number, data follows it
+	uint32_t data_seq = (uint32_t)seq + ((p->tcp_flags & TCP_SYN) ? 1 : 0);
+	read_from_snd_buff(&conn->snd_buffer, data_seq, p->data + data_offset, payload_len);
 
 	////////////////// DO THIS AFTER ATUALLY SENDING THE PACKET ?!!!//////////////
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	if (sb->retransmit) {
-		sb->retransmit = false;
-		conn->rtt_timing = false; // Karn: an ACK can't tell the copies apart
+	// if retransmission
+	if (tcp_seq_before((uint32_t)seq, sb->snd_nxt)) {
+		conn->rtt_timing =
+		    false; // Karn: an ACK can't tell the original and retransmission apart
 	} else {
 		// on active open to a peer that doesn't support timestamps, stack falsly thinks
 		// we'll get a timestamp and timing disabled we lose RTT calculation of our original
@@ -1355,7 +1427,6 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 			conn->rtt_start_ms = now_ms_32();
 		}
 		sb->snd_nxt += seq_len;
-		sb->snd_nxt_i = (sb->snd_nxt_i + payload_len) & (sb->capacity - 1);
 	}
 	struct tcp_context *cntx = (struct tcp_context *)conn->tcp_layer->context;
 	if ((p->tcp_flags & TCP_ACK) && conn->ack_pending) {
@@ -1366,6 +1437,47 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 
 	///////////////////////////////////////////////////////
 	return p;
+}
+
+// RFC 6675 NextSeg, find next lost hole to retransmit, if any
+// starts at the cursor (never before snd_una), skips SACKed data, and stops at the next
+// SACKed block, at recover or at one MSS
+static bool tcp_next_retransmission(struct tcp_ipv4_conn *conn,
+				    uint32_t *seq_out,
+				    uint32_t *len_out)
+{
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	if (!sndbuf_in_recovery(sb))
+		return false;
+	// if ACKs coming in overtook the cursor
+	if (tcp_seq_before(sb->rxt_nxt, sb->snd_una))
+		sb->rxt_nxt = sb->snd_una; // skip ACKd data
+
+	// skip SACKED data (blocks are sorted)
+	uint32_t start = sb->rxt_nxt;
+	size_t i = 0;
+	for (; i < sb->sack_blocks_count; i++) {
+		struct ooo_seg *blk = &sb->sack_blocks[i];
+		if (tcp_seq_before_eq(blk->end_seq, start))
+			continue;
+		if (tcp_seq_after(blk->start_seq, start))
+			break;
+		start = blk->end_seq;
+	}
+	sb->rxt_nxt = start;
+
+	// recovery over OR not sure yet, wait for ACKS to mark recovery over or more SACK block to
+	// confirm loss
+	if (!tcp_seq_before(start, sb->recover) || !tcp_seq_is_lost(conn, start))
+		return false;
+
+	uint32_t end = sb->recover;
+	if (i < sb->sack_blocks_count && tcp_seq_before(sb->sack_blocks[i].start_seq, end))
+		end = sb->sack_blocks[i].start_seq;
+	uint32_t len = end - start;
+	*seq_out = start;
+	*len_out = len > conn->snd_mss ? conn->snd_mss : len;
+	return true;
 }
 
 struct pkt *tcp_try_get_pkt(void *s)
@@ -1381,12 +1493,27 @@ struct pkt *tcp_try_get_pkt(void *s)
 	struct byte_snd_buffer *buff = &conn->snd_buffer;
 	struct pkt *p;
 
-	// safety net: retransmit request but no outstanding data
-	// => continue to send new data instead
-	if (buff->retransmit && buff->snd_una == buff->snd_nxt)
-		buff->retransmit = false;
+	// check if there's lost data to retransmit.
+	// the hole at snd_una always goes out: the fast retransmit, NewReno's partial-ACK
+	// retransmission, and the first segment after an RTO. Further holes only while cwnd - pipe
+	// has room for them.
+	uint32_t rxt_seq;
+	uint32_t rxt_len;
+	if (tcp_next_retransmission(conn, &rxt_seq, &rxt_len)) {
+		if (rxt_seq != buff->snd_una && tcp_cwnd_room(conn) < rxt_len) {
+			tcp_unlock_conn(conn);
+			return NULL;
+		}
+		p = create_tcp_packet(conn, rxt_seq, rxt_len);
+		buff->rxt_nxt += rxt_len;
+		if (conn->is_wndw_probing)
+			stop_wndw_probing(conn);
+		tcp_unlock_conn(conn);
+		return p;
+	}
 
-	uint32_t snd_seq = !buff->retransmit ? buff->snd_nxt : buff->snd_una;
+	// new data from snd_nxt
+	uint32_t snd_seq = buff->snd_nxt;
 
 	uint32_t tail_seq = buff->snd_una + (uint32_t)buff->used_bytes + buff->ctrl_count;
 	uint32_t bytes_ready = tail_seq - snd_seq;
@@ -1422,27 +1549,6 @@ struct pkt *tcp_try_get_pkt(void *s)
 	}
 	printf("MIN BYTES SEND: %d \n", min_bytes_snd);
 
-	if (buff->retransmit) {
-		bool is_sack_upcoming = false;
-		uint32_t gap_len;
-		// find length of first gap from snd_seq to upcoming sack block
-		for (size_t i = 0; i < buff->sack_blocks_count; i++) {
-			if (tcp_seq_before(snd_seq, buff->sack_blocks[i].start_seq)) {
-				is_sack_upcoming = true;
-
-				gap_len = (buff->sack_blocks[i].start_seq - snd_seq);
-				// if gap can be closed by sending less bytes than MSS,
-				// don't wait for MSS wdnw
-				min_bytes_snd = gap_len < min_bytes_snd ? gap_len : min_bytes_snd;
-				break;
-			}
-		}
-		// gap is until snd_next
-		if (!is_sack_upcoming) {
-			gap_len = buff->snd_nxt - snd_seq;
-			min_bytes_snd = gap_len < min_bytes_snd ? gap_len : min_bytes_snd;
-		}
-	}
 	if (bytes_ready < min_bytes_snd)
 		min_bytes_snd = bytes_ready;
 

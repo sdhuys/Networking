@@ -67,12 +67,14 @@ struct byte_snd_buffer {
 	uint32_t snd_nxt; // next sequence number to be sent
 
 	// physical indices
-	size_t head;	  // index of snd_una (start of window)
-	size_t snd_nxt_i; // index of snd_nxt (middle)
+	size_t head; // index of snd_una (start of window)
 	size_t tail; // index where the APP writes new data (end of current data, possibly outside
 		     // of window)
 
-	bool retransmit;
+	// loss recovery (RFC 6582, RFC 6675). in recovery while snd_una is before recover.
+	// c_state determines how
+	uint32_t recover; // snd_nxt when the loss was detected
+	uint32_t rxt_nxt; // next sequence number to retransmit in this recovery
 
 	size_t used_bytes; // total bytes currently in buffer (unacked sent + unsent)
 
@@ -105,7 +107,10 @@ ssize_t blocking_write_to_snd_buff(struct byte_snd_buffer *b,
 				   size_t len,
 				   struct tcp_ipv4_conn *conn);
 ssize_t blocking_write_all_to_snd_buff(struct byte_snd_buffer *b, unsigned char *data, size_t len);
-void read_from_snd_buff(struct byte_snd_buffer *b, unsigned char *buffer, size_t len);
+void read_from_snd_buff(struct byte_snd_buffer *b,
+			uint32_t data_seq,
+			unsigned char *buffer,
+			size_t len);
 void insert_ooo_segment(
     struct ooo_seg *segs, size_t *count, size_t capacity, struct ooo_seg seg, size_t idx);
 size_t rcv_buff_choose_sack_blocks(struct byte_reassembly_rcv_buffer *b,
@@ -130,6 +135,12 @@ static inline void sndbuf_insert_ghost_byte(struct byte_snd_buffer *b, uint8_t f
 	size_t unsent_bytes = tail_seq - b->snd_nxt;
 	b->ctrl[b->ctrl_count++] = (struct ctrl_seg){.seq = b->snd_nxt + unsent_bytes,
 						     .flags = flag};
+}
+
+// true while a loss recovery (fast recovery or after an RTO) hasn't reached its recovery point
+static inline bool sndbuf_in_recovery(struct byte_snd_buffer *b)
+{
+	return tcp_seq_before(b->snd_una, b->recover);
 }
 
 static inline size_t get_sacked_bytes_count(struct byte_snd_buffer *buff)

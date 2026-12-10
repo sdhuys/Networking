@@ -392,7 +392,7 @@ TEST_F(Data, AckOfEverythingStopsTheRto)
 	ack_all();
 	advance(5000);
 	expect_nothing_out("nothing outstanding");
-	EXPECT_FALSE(info(c).retransmit) << "finding 6: retransmit flag left set";
+	EXPECT_FALSE(info(c).in_recovery) << "finding 6: no retransmission left pending";
 	app_write(c, pattern(500, 9));
 	auto more = take_data();
 	ASSERT_EQ(more.size(), 1u) << "the connection must still send new data";
@@ -433,7 +433,7 @@ TEST_F(Data, IdleWindowUpdatesAreNotDuplicateAcks)
 		peer_send(c, ACK);
 	}
 	expect_nothing_out("window updates while idle");
-	EXPECT_FALSE(info(c).retransmit);
+	EXPECT_FALSE(info(c).in_recovery);
 	app_write(c, pattern(700, 3));
 	auto more = take_data();
 	ASSERT_EQ(more.size(), 1u);

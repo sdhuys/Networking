@@ -42,7 +42,7 @@ struct th_conn_info {
 	uint32_t cwnd, ssthresh;
 	uint32_t rto_ms;
 	bool sack_enabled, ts_enabled, wscale_enabled;
-	bool retransmit, zero_window_probing;
+	bool in_recovery, zero_window_probing; // in_recovery: snd_una before recover
 	size_t snd_used_bytes, rcv_contiguous_bytes;
 };
 

@@ -402,7 +402,7 @@ bool th_conn_lookup(th_stack *s,
 	out->sack_enabled = c->sack_enabled;
 	out->ts_enabled = c->ts_enabled;
 	out->wscale_enabled = c->wscale_enabled;
-	out->retransmit = c->snd_buffer.retransmit;
+	out->in_recovery = tcp_seq_before(c->snd_buffer.snd_una, c->snd_buffer.recover);
 	out->zero_window_probing = c->is_wndw_probing;
 	out->snd_used_bytes = c->snd_buffer.used_bytes;
 	out->rcv_contiguous_bytes = c->rcv_buffer.contiguous_bytes;

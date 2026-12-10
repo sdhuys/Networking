@@ -82,23 +82,107 @@ uint8_t tcp_calc_wndw_scale(size_t buff_capacity)
 	return scale;
 }
 
+// RFC 6675 IsLost, plus two cases where we know more:
+// - after an RTO (or a SYN resend), everything up to recover is lost: go-back-N
+// - in fast recovery, the hole at snd_una: the ACK that started recovery, or a partial ACK,
+//   points at it, and it was sent before what that ACK answers (all NewReno knows)
+// With SACK, any other hole counts as lost once more than 2 MSS above it is SACKed: three
+// segments arrived after it, the same evidence as three duplicate ACKs (DupThresh = 3).
+// the RFC 6675 rule on its own: more than 2 MSS SACKed above seq
+static bool sack_says_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
+{
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	if (!conn->sack_enabled)
+		return false;
+	uint32_t sacked_above = 0;
+	for (size_t i = 0; i < sb->sack_blocks_count; i++) {
+		struct ooo_seg *blk = &sb->sack_blocks[i];
+		if (tcp_seq_before_eq(blk->end_seq, seq))
+			continue;
+		uint32_t from = tcp_seq_after(blk->start_seq, seq) ? blk->start_seq : seq;
+		sacked_above += blk->end_seq - from;
+	}
+	return sacked_above > 2 * conn->snd_mss;
+}
+
+bool tcp_seq_is_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
+{
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	if (sb->c_state != FAST_RECOVERY)
+		return true;
+	return seq == sb->snd_una || sack_says_lost(conn, seq);
+}
+
+// RFC 6675 pipe: bytes we consider still in the network =>
+// sent and not ACKed - (minus SACKED bytes + holes we consider lost not yet retransmitted)
+// (from the cursor to recover; holes before the cursor were retransmitted, so they count)
+uint32_t tcp_pipe(struct tcp_ipv4_conn *conn)
+{
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	uint32_t flight = sb->snd_nxt - sb->snd_una;
+	uint32_t sacked = (uint32_t)get_sacked_bytes_count(sb);
+	uint32_t pipe = flight > sacked ? flight - sacked : 0;
+	if (!sndbuf_in_recovery(sb))
+		return pipe;
+
+	// start at the cursor, or at snd_una if ACKs overtook it (the TX path clamps rxt_nxt too,
+	// but pipe can be asked first, right after the ACK)
+	uint32_t from = tcp_seq_after(sb->rxt_nxt, sb->snd_una) ? sb->rxt_nxt : sb->snd_una;
+
+	// SACKs arriving after the cursor moved can lie behind it (skip) or cover it (step past)
+	// => check against FROM
+	size_t i = 0;
+	for (; i < sb->sack_blocks_count; i++) {
+		struct ooo_seg *blk = &sb->sack_blocks[i];
+		if (tcp_seq_before_eq(blk->end_seq, from))
+			continue;
+		if (tcp_seq_before_eq(blk->start_seq, from)) {
+			from = blk->end_seq;
+			i++;
+		}
+		break;
+	}
+
+	// now all blocks i.. start strictly after `from` (sorted, and insert_ooo_segment merges
+	// blocks that overlap or touch): each hole is [from, next block's start or recover)
+	uint32_t lost = 0;
+	for (; tcp_seq_before(from, sb->recover); i++) {
+		bool have_blk = i < sb->sack_blocks_count;
+		uint32_t hole_end = sb->recover;
+		if (have_blk && tcp_seq_before(sb->sack_blocks[i].start_seq, sb->recover))
+			hole_end =
+			    sb->sack_blocks[i].start_seq; // a block past recover doesn't bound it
+		uint32_t len = hole_end - from;		  // > 0 by the invariant
+
+		// in FAST_RECOVERY a hole's bytes all have the same SACKed data above them => ALL
+		// LOST or NOT.
+		// IF !FAST_RECOVERY => RTO, sacked accounting wiped, count everything lost
+		if (sb->c_state != FAST_RECOVERY || sack_says_lost(conn, from))
+			lost += len;
+		// SACK can't tell (off, or too little SACKed above?), but the duplicate or partial
+		// ACKs point at snd_una: its first segment is lost
+		else if (from == sb->snd_una)
+			lost += len < conn->snd_mss ? len : conn->snd_mss;
+		from = have_blk ? sb->sack_blocks[i].end_seq : sb->recover;
+	}
+	return pipe > lost ? pipe - lost : 0;
+}
+
+// how much more cwnd allows in the network right now
+uint32_t tcp_cwnd_room(struct tcp_ipv4_conn *conn)
+{
+	uint32_t pipe = tcp_pipe(conn);
+	return conn->snd_buffer.cwnd > pipe ? conn->snd_buffer.cwnd - pipe : 0;
+}
+
+// room for new data, limited by peer's window and cwnd
 uint32_t usable_window(struct tcp_ipv4_conn *conn, uint32_t *peer_wnd_out)
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	uint32_t peer_wnd = sb->snd_wnd;
-	*peer_wnd_out = peer_wnd;
-
-	// ignore potential zero window for retransmissions
-	if (sb->retransmit)
-		return conn->snd_mss;
+	*peer_wnd_out = sb->snd_wnd;
 
 	uint32_t sent_unacked = sb->snd_nxt - sb->snd_una;
-	uint32_t sacked = get_sacked_bytes_count(sb);
-
-	// pipe
-	uint32_t effective_in_flight = (sent_unacked > sacked) ? (sent_unacked - sacked) : 0;
-
 	uint32_t wnd_room = sb->snd_wnd > sent_unacked ? sb->snd_wnd - sent_unacked : 0;
-	uint32_t cwnd_room = sb->cwnd > effective_in_flight ? sb->cwnd - effective_in_flight : 0;
+	uint32_t cwnd_room = tcp_cwnd_room(conn);
 	return wnd_room < cwnd_room ? wnd_room : cwnd_room;
 }

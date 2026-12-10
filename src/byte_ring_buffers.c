@@ -61,14 +61,14 @@ int init_byte_snd_buffer(struct byte_snd_buffer *b, size_t capacity)
 	}
 
 	b->shutdown = false;
-	b->retransmit = false;
+	b->recover = 0;
+	b->rxt_nxt = 0;
 	b->sack_blocks_count = 0;
 	b->sack_capacity = MAX_SACK_TRACKED;
 	memset(b->sack_blocks, 0, sizeof(b->sack_blocks));
 	b->sacked_bytes = 0;
 
 	b->head = 0;
-	b->snd_nxt_i = 0;
 	b->tail = 0;
 	b->used_bytes = 0;
 	memset(b->ctrl, 0, sizeof(b->ctrl));
@@ -115,14 +115,22 @@ size_t write_to_snd_buff(struct byte_snd_buffer *b, unsigned char *data, size_t 
 	return len;
 }
 
-// read and copy from b into buffer
+// copy len bytes of data, starting at sequence number data_seq, from b into buffer.
+// used for new data and retransmissions.
 // caller must make sure not to provide len > available bytes to read
-void read_from_snd_buff(struct byte_snd_buffer *b, unsigned char *buffer, size_t len)
+void read_from_snd_buff(struct byte_snd_buffer *b,
+			uint32_t data_seq,
+			unsigned char *buffer,
+			size_t len)
 {
-	if (!b || !buffer)
+	if (!b || !buffer || len == 0)
 		return;
 
-	size_t snd_i = b->retransmit ? b->head : b->snd_nxt_i;
+	// head = snd_una (+ 1 if our SYN not acked yet)
+	uint32_t head_seq = b->snd_una;
+	if (b->ctrl_count > 0 && b->ctrl[0].flags == TCP_SYN && b->ctrl[0].seq == b->snd_una)
+		head_seq++;
+	size_t snd_i = (b->head + (data_seq - head_seq)) & (b->capacity - 1);
 	size_t first_part = len;
 	if (snd_i + len > b->capacity) {
 		first_part = b->capacity - snd_i;

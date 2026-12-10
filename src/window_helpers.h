@@ -2,6 +2,7 @@
 #include "tcp_common_types.h"
 #include "tcp_segment.h"
 #include <netinet/in.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,6 +14,9 @@ extern "C" {
 
 uint8_t tcp_calc_wndw_scale(size_t buff_capacity);
 uint16_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn);
+bool tcp_seq_is_lost(struct tcp_ipv4_conn *conn, uint32_t seq);
+uint32_t tcp_pipe(struct tcp_ipv4_conn *conn);
+uint32_t tcp_cwnd_room(struct tcp_ipv4_conn *conn);
 uint32_t usable_window(struct tcp_ipv4_conn *conn, uint32_t *peer_wndw_out);
 
 static inline uint32_t tcp_seg_wnd_bytes(const struct tcp_segment *seg, uint8_t snd_wscale)

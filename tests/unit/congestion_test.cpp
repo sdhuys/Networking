@@ -1,6 +1,8 @@
 // Congestion control (RFC 5681): ssthresh after a loss comes from the data in flight, and
 // congestion avoidance grows cwnd by one MSS per cwnd's worth of acknowledged bytes
 // (byte counting, RFC 3465), however the peer splits its ACKs.
+// Loss recovery: SACK-based (RFC 6675) when SACK was negotiated, NewReno (RFC 6582) when it
+// wasn't, and go-back-N after an RTO.
 
 #include "stack_fixture.hpp"
 
@@ -12,11 +14,15 @@ class Congestion : public StackTest
 	int l = -1;
 	PeerConn c;
 
+	virtual TcpOptions syn_options()
+	{
+		return linux_syn_options();
+	}
 	void SetUp() override
 	{
 		StackTest::SetUp();
 		l = listen(9000);
-		c = open_passive(l, 9000, 44000);
+		c = open_passive(l, 9000, 44000, syn_options());
 	}
 
 	std::vector<TcpSegment> take_data()
@@ -42,7 +48,28 @@ class Congestion : public StackTest
 		for (int i = 0; i < 3; i++)
 			ack_up_to(hole, {{sacked_from, sacked_to}});
 	}
-	// fast retransmit, then a full ACK: leaves the connection in congestion avoidance
+	// the app writes n bytes; returns the data segments it went out in
+	std::vector<TcpSegment> send(size_t n, uint32_t seed)
+	{
+		app_write(c, pattern(n, seed));
+		return take_data();
+	}
+	static std::vector<uint32_t> seqs(const std::vector<TcpSegment> &v)
+	{
+		std::vector<uint32_t> r;
+		for (auto &s : v)
+			r.push_back(s.seq);
+		return r;
+	}
+	static bool sent(const std::vector<TcpSegment> &v, uint32_t seq)
+	{
+		for (auto &s : v)
+			if (s.seq == seq)
+				return true;
+		return false;
+	}
+	// fast retransmit, a full ACK, then slow start back up to ssthresh: leaves the connection
+	// in congestion avoidance. (The full ACK leaves cwnd at FlightSize + MSS, RFC 6582.)
 	th_conn_info enter_congestion_avoidance()
 	{
 		app_write(c, pattern(10 * 1400, 2));
@@ -54,6 +81,14 @@ class Congestion : public StackTest
 		take_data();
 		ack_up_to(c.stack_nxt);
 		take_data();
+		for (int round = 0; info(c).cwnd < info(c).ssthresh; round++) {
+			if (round == 20)
+				throw std::runtime_error("slow start never reached ssthresh");
+			app_write(c, pattern(info(c).cwnd, 7));
+			take_data();
+			ack_up_to(c.stack_nxt);
+			take_data();
+		}
 		return info(c);
 	}
 };
@@ -97,7 +132,8 @@ TEST_F(Congestion, FastRetransmitSetsSsthreshFromTheDataInFlight)
 	app_write(c, pattern(5 * 1400, 4)); // well below the initial cwnd of 10 MSS
 	auto segs = take_data();
 	ASSERT_GE(segs.size(), 4u);
-	ASSERT_GT(start.cwnd, c.stack_nxt - segs[0].seq) << "the application must send less than cwnd";
+	ASSERT_GT(start.cwnd, c.stack_nxt - segs[0].seq)
+	    << "the application must send less than cwnd";
 	ack_up_to(segs[1].seq);
 	uint32_t flight = c.stack_nxt - segs[1].seq;
 	three_dupacks(segs[1].seq, segs[2].seq, c.stack_nxt);
@@ -138,6 +174,245 @@ TEST_F(Congestion, CongestionAvoidanceGrowsOneMssPerCwndWithDelayedAcks)
 	ack_up_to(base + start.cwnd);
 	take_data();
 	EXPECT_EQ(info(c).cwnd, start.cwnd + mss) << "one MSS per round trip, not one per ACK pair";
+}
+
+// ---- loss recovery with SACK (RFC 6675)
+
+// fast recovery with SACK doesn't inflate cwnd: pipe already leaves out what the peer SACKed
+TEST_F(Congestion, SackFastRecoverySetsCwndToSsthresh)
+{
+	auto segs = send(10 * 1400, 6);
+	ack_up_to(segs[1].seq);
+	three_dupacks(segs[1].seq, segs[2].seq, c.stack_nxt);
+	auto r = take_data();
+	ASSERT_FALSE(r.empty());
+	EXPECT_EQ(r[0].seq, segs[1].seq) << "fast retransmit";
+	th_conn_info i = info(c);
+	EXPECT_TRUE(i.in_recovery);
+	EXPECT_EQ(i.cwnd, i.ssthresh)
+	    << "no +3 MSS inflation when SACK tells us what left the network";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// three holes, each with plenty SACKed above it: all three go out in the same round trip,
+// instead of one per round trip (NewReno) or one per RTO (before)
+TEST_F(Congestion, SackRetransmitsEveryLostHoleInOneRoundTrip)
+{
+	auto segs = send(10 * 1400, 7);
+	ASSERT_GE(segs.size(), 10u);
+	// segments 1, 3 and 5 are lost
+	ack_up_to(segs[1].seq);
+	std::vector<std::pair<uint32_t, uint32_t>> sacks = {
+	    {segs[2].seq, segs[3].seq}, {segs[4].seq, segs[5].seq}, {segs[6].seq, c.stack_nxt}};
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq, sacks);
+	auto r = take_data();
+	EXPECT_EQ(seqs(r), (std::vector<uint32_t>{segs[1].seq, segs[3].seq, segs[5].seq}))
+	    << "every hole with more than 2 MSS SACKed above it, in order, and nothing SACKed";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// RFC 6675 IsLost: a hole with only 2 MSS SACKed above it may just be reordered. It's
+// retransmitted once a third segment above it is SACKed.
+TEST_F(Congestion, SackHoleIsLostOnceThreeSegmentsAboveItAreSacked)
+{
+	auto segs = send(10 * info(c).snd_mss, 8); // ten full segments
+	ASSERT_EQ(segs.size(), 10u);
+	// segments 1 and 7 are missing; 8 and 9 arrived (exactly 2 MSS above 7)
+	ack_up_to(segs[1].seq);
+	std::vector<std::pair<uint32_t, uint32_t>> sacks = {{segs[2].seq, segs[7].seq},
+							    {segs[8].seq, c.stack_nxt}};
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq, sacks);
+	auto r = take_data();
+	ASSERT_FALSE(r.empty());
+	EXPECT_EQ(r[0].seq, segs[1].seq);
+	EXPECT_FALSE(sent(r, segs[7].seq)) << "2 MSS SACKed above isn't enough to call it lost";
+
+	// new data goes out (pipe has room), and the peer SACKs the first new segment
+	auto fresh = send(3 * 1400, 9);
+	ASSERT_FALSE(fresh.empty()) << "pipe leaves room for new data during recovery";
+	uint32_t fresh_end = fresh[0].seq + (uint32_t)fresh[0].payload.size();
+	ack_up_to(segs[1].seq, {{segs[2].seq, segs[7].seq}, {segs[8].seq, fresh_end}});
+	auto r2 = take_data();
+	EXPECT_TRUE(sent(r2, segs[7].seq)) << "3 segments SACKed above: lost, retransmit it";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// moved from open findings (25c): a partial ACK retransmits the next hole at once and stays
+// in recovery (RFC 6582 3.2 step 3 / RFC 6675)
+TEST_F(Congestion, PartialAckRetransmitsTheNextHole)
+{
+	auto segs = send(10 * 1400, 4);
+	ASSERT_GE(segs.size(), 8u);
+	// segments 1 and 3 are lost; 0, 2, 4.. arrive
+	ack_up_to(segs[1].seq);
+	three_dupacks(segs[1].seq, segs[2].seq, segs[3].seq);
+	auto r1 = take_data();
+	ASSERT_FALSE(r1.empty());
+	EXPECT_EQ(r1[0].seq, segs[1].seq) << "fast retransmit of the first hole";
+
+	// the retransmission arrives: ACK up to the second hole (a partial ACK)
+	ack_up_to(segs[3].seq, {{segs[4].seq, c.stack_nxt}});
+	EXPECT_TRUE(sent(take_data(), segs[3].seq))
+	    << "the partial ACK must retransmit the next hole without waiting for three more "
+	       "duplicate ACKs or an RTO";
+	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// RFC 6582: when everything up to recover is ACKed, cwnd = min(ssthresh, FlightSize + MSS),
+// so the end of recovery doesn't send a burst of ssthresh bytes at once
+TEST_F(Congestion, FullAckEndsRecoveryWithoutABurst)
+{
+	auto segs = send(10 * 1400, 10);
+	ack_up_to(segs[1].seq);
+	three_dupacks(segs[1].seq, segs[2].seq, c.stack_nxt);
+	take_data();
+	uint32_t ssthresh = info(c).ssthresh;
+	ack_up_to(c.stack_nxt);
+	take_data();
+	th_conn_info i = info(c);
+	EXPECT_FALSE(i.in_recovery);
+	EXPECT_EQ(i.cwnd, std::min(ssthresh, 2 * i.snd_mss))
+	    << "nothing left in flight: max(FlightSize, MSS) + MSS";
+}
+
+// ---- go-back-N after an RTO
+
+// moved from open findings (25d): after an RTO everything in flight counts as lost. Once the
+// first retransmission is ACKed, the next unacked segments are resent before new data,
+// as many as slow start allows.
+TEST_F(Congestion, AfterAnRtoTheUnackedSegmentsAreResentPacedBySlowStart)
+{
+	auto segs = send(6 * 1400, 5);
+	ASSERT_GE(segs.size(), 5u);
+	advance(info(c).rto_ms); // RTO: nothing was acked
+	auto r = take_data();
+	ASSERT_EQ(seqs(r), std::vector<uint32_t>{segs[0].seq}) << "cwnd is one segment";
+	app_write(c, pattern(1400, 11)); // new data waits behind the retransmissions
+	ack_up_to(segs[1].seq);		 // only the first segment arrived
+	auto next = take_data();
+	EXPECT_EQ(seqs(next), (std::vector<uint32_t>{segs[1].seq, segs[2].seq}))
+	    << "cwnd grew to 2: the next two missing segments, not new data, and not after their "
+	       "own RTO";
+	ack_up_to(segs[3].seq);
+	next = take_data();
+	ASSERT_GE(next.size(), 3u);
+	EXPECT_EQ(seqs({next.begin(), next.begin() + 3}),
+		  (std::vector<uint32_t>{segs[3].seq, segs[4].seq, segs[5].seq}))
+	    << "cwnd grew to 4: the rest of the old window first, then new data";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// RFC 6582 3.2 step 1: duplicate ACKs for the old window arriving after an RTO don't start a
+// fast recovery, which would cut ssthresh a second time for the same loss
+TEST_F(Congestion, DupAcksBelowRecoverDontCutTheWindowAgain)
+{
+	auto segs = send(10 * 1400, 12);
+	advance(info(c).rto_ms);
+	take_data();
+	th_conn_info after_rto = info(c);
+	ack_up_to(segs[1].seq);
+	take_data();
+	three_dupacks(segs[1].seq, segs[5].seq, segs[6].seq);
+	take_data();
+	th_conn_info i = info(c);
+	EXPECT_EQ(i.ssthresh, after_rto.ssthresh) << "one loss, one cut";
+	EXPECT_NE(i.cwnd, i.ssthresh + 3 * i.snd_mss) << "no fast recovery";
+	EXPECT_TRUE(i.in_recovery) << "go-back-N continues";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// an RTO clears the SACK scoreboard (RFC 2018: the receiver may renege), so go-back-N resends
+// segments the peer SACKed before the timeout too
+TEST_F(Congestion, RtoForgetsSackedSegments)
+{
+	auto segs = send(6 * 1400, 13);
+	ASSERT_GE(segs.size(), 5u);
+	ack_up_to(segs[0].seq, {{segs[2].seq, c.stack_nxt}}); // one duplicate ACK, no recovery
+	advance(info(c).rto_ms);
+	auto r = take_data();
+	ASSERT_EQ(seqs(r), std::vector<uint32_t>{segs[0].seq});
+	ack_up_to(segs[1].seq);
+	EXPECT_EQ(seqs(take_data()), (std::vector<uint32_t>{segs[1].seq, segs[2].seq}))
+	    << "segment 2 was SACKed before the RTO, but that SACK no longer counts";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// ---- loss recovery without SACK: NewReno (RFC 6582)
+
+class CongestionNewReno : public Congestion
+{
+      protected:
+	TcpOptions syn_options() override
+	{
+		TcpOptions o = linux_syn_options();
+		o.sack_permitted = false;
+		return o;
+	}
+};
+
+TEST_F(CongestionNewReno, SackIsOff)
+{
+	EXPECT_FALSE(info(c).sack_enabled);
+}
+
+// Reno: cwnd = ssthresh + 3 MSS on entry (the three segments that left the network), and
+// one MSS more for every further duplicate ACK (RFC 5681 3.2)
+TEST_F(CongestionNewReno, FastRecoveryInflatesCwnd)
+{
+	auto segs = send(10 * 1400, 14);
+	ack_up_to(segs[1].seq);
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq);
+	auto r = take_data();
+	ASSERT_FALSE(r.empty());
+	EXPECT_EQ(r[0].seq, segs[1].seq) << "fast retransmit";
+	th_conn_info i = info(c);
+	EXPECT_EQ(i.cwnd, i.ssthresh + 3 * i.snd_mss);
+	ack_up_to(segs[1].seq);
+	EXPECT_EQ(info(c).cwnd, i.cwnd + i.snd_mss);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// without SACK we only know about the hole the ACKs point at: one retransmission per partial
+// ACK, and the rest of the window isn't resent blindly
+TEST_F(CongestionNewReno, PartialAckRetransmitsOneSegment)
+{
+	auto segs = send(10 * 1400, 15);
+	ASSERT_GE(segs.size(), 8u);
+	// segments 1 and 3 are lost
+	ack_up_to(segs[1].seq);
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq);
+	auto r1 = take_data();
+	ASSERT_FALSE(r1.empty());
+	EXPECT_EQ(r1[0].seq, segs[1].seq);
+	EXPECT_FALSE(sent(r1, segs[3].seq)) << "NewReno can't know segment 3 is missing yet";
+
+	th_conn_info before = info(c);
+	ack_up_to(segs[3].seq); // partial ACK
+	auto r2 = take_data();
+	EXPECT_TRUE(sent(r2, segs[3].seq)) << "the partial ACK points at the next hole";
+	for (auto &s : r2)
+		EXPECT_FALSE(seq_lt(segs[3].seq, s.seq) && seq_lt(s.seq, segs[9].seq + 1))
+		    << "only the hole is resent, not what follows it: " << s.describe();
+	th_conn_info i = info(c);
+	EXPECT_TRUE(i.in_recovery);
+	uint32_t acked = segs[3].seq - segs[1].seq;
+	EXPECT_EQ(i.cwnd, before.cwnd - acked + i.snd_mss)
+	    << "deflate by what was ACKed, plus one MSS";
+	ack_up_to(c.stack_nxt);
+	drain_out();
 }
 
 // ---- a lost SYN or SYN-ACK (RFC 5681 3.1): the initial window is one segment, and the
@@ -204,5 +479,6 @@ TEST_F(CongestionHandshake, PassiveOpenAfterALostSynAckStartsWithOneSegmentInSlo
 
 	th_conn_info i = info(c);
 	EXPECT_EQ(i.cwnd, i.snd_mss) << "after a lost SYN-ACK the initial window is one segment";
-	EXPECT_EQ(i.ssthresh, 0xFFFFFFFFu) << "the SYN-ACK timeout must not set ssthresh: slow start";
+	EXPECT_EQ(i.ssthresh, 0xFFFFFFFFu)
+	    << "the SYN-ACK timeout must not set ssthresh: slow start";
 }
