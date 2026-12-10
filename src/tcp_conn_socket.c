@@ -428,7 +428,7 @@ static pkt_result tcp_process_ack(struct pkt *p,
 			// carries data, changes the window or moves snd_una (RFC 5681 2,
 			// RFC 6675 5)
 			// An ACK without any SACK block falls back to the rule below.
-			// Without SACK (RFC 5681 2): snd_una unchanged, no data, 
+			// Without SACK (RFC 5681 2): snd_una unchanged, no data,
 			// window unchanged
 			bool classic_dup = !valid_new_ack && s_len == 0
 					   && sb->snd_wnd == prev_peer_wnd
@@ -959,14 +959,6 @@ void rto_callback(void *c)
 		}
 	}
 
-printf("RTO una=%u flight=%u rxt_nxt=+%u recover=+%u in_rec=%d fast=%d rto_ms=%u blocks:",
-       sb->snd_una, sb->snd_nxt - sb->snd_una, sb->rxt_nxt - sb->snd_una,
-       sb->recover - sb->snd_una, sndbuf_in_recovery(sb),
-       sb->c_state == FAST_RECOVERY, conn->rto_interval);
-for (size_t i = 0; i < sb->sack_blocks_count; i++)
-	printf(" [+%u,+%u)", sb->sack_blocks[i].start_seq - sb->snd_una,
-	       sb->sack_blocks[i].end_seq - sb->snd_una);
-printf("\n");
 
 	sb->c_state = SLOW_START;
 	sb->cwnd = conn->snd_mss;
@@ -1528,7 +1520,7 @@ struct pkt *tcp_try_get_pkt(void *s)
 			return NULL;
 		}
 		p = create_tcp_packet(conn, rxt_seq, rxt_len);
-				if (!p)
+		if (!p)
 			printf("RXT NULL seq=%u\n", rxt_seq);
 		buff->rxt_nxt += rxt_len;
 		if (conn->is_wndw_probing)
