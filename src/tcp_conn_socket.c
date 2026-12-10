@@ -398,11 +398,48 @@ static pkt_result tcp_process_ack(struct pkt *p,
 						sb->sack_blocks_count -= overtaken_sacks;
 					}
 				}
+			}
 
-				// pure dupe ack, no data, disregard window probe replies
-			} else if (count_dupacks && s_len == 0 && !conn->is_wndw_probing
-				   && sb->snd_una != sb->snd_nxt && // data outstanding
-				   sb->snd_wnd == prev_peer_wnd) { // window unchanged (RFC 5681, 2)
+			// process new sack blocks, and see whether they told us anything new
+			size_t sacked_before = get_sacked_bytes_count(sb);
+			size_t sack_count = seg->options->sack_block_count;
+			struct ooo_seg *sacks = seg->options->sacks;
+			for (size_t i = 0; i < sack_count; i++) {
+				uint32_t s_start = sacks[i].start_seq;
+				uint32_t s_end = sacks[i].end_seq;
+
+				if (should_store_sack_block(sb, s_start, s_end, sb->snd_una)) {
+					size_t idx = bin_search_seq_after_eq_indx(
+					    sacks[i].start_seq,
+					    sb->sack_blocks,
+					    sb->sack_blocks_count);
+
+					insert_ooo_segment(sb->sack_blocks,
+							   &(sb->sack_blocks_count),
+							   sb->sack_capacity,
+							   sacks[i],
+							   idx);
+				}
+			}
+			bool new_sack_info = get_sacked_bytes_count(sb) > sacked_before;
+
+			// duplicate ACK: one more segment reached the peer above a hole.
+			// With SACK: the ACK SACKs data not SACKed before, whether or not it
+			// carries data, changes the window or moves snd_una (RFC 5681 2,
+			// RFC 6675 5)
+			// An ACK without any SACK block falls back to the rule below.
+			// Without SACK (RFC 5681 2): snd_una unchanged, no data, 
+			// window unchanged
+			bool classic_dup = !valid_new_ack && s_len == 0
+					   && sb->snd_wnd == prev_peer_wnd
+					   && (!conn->sack_enabled || sack_count == 0);
+			bool sack_dup = conn->sack_enabled && new_sack_info;
+			bool is_dup = count_dupacks && !conn->is_wndw_probing // not probe replies
+				      && sb->snd_una != sb->snd_nxt // unacked data outstanding, not
+								    // regular ack of peer sending
+				      && (sack_dup || classic_dup);
+
+			if (is_dup) {
 				switch (sb->c_state) {
 				case FAST_RECOVERY:
 					// Reno: each further duplicate ACK is one more segment out
@@ -429,26 +466,13 @@ static pkt_result tcp_process_ack(struct pkt *p,
 				}
 			}
 
-			// process new sack blocks
-			size_t sack_count = seg->options->sack_block_count;
-			struct ooo_seg *sacks = seg->options->sacks;
-			for (size_t i = 0; i < sack_count; i++) {
-				uint32_t s_start = sacks[i].start_seq;
-				uint32_t s_end = sacks[i].end_seq;
-
-				if (should_store_sack_block(sb, s_start, s_end, sb->snd_una)) {
-					size_t idx = bin_search_seq_after_eq_indx(
-					    sacks[i].start_seq,
-					    sb->sack_blocks,
-					    sb->sack_blocks_count);
-
-					insert_ooo_segment(sb->sack_blocks,
-							   &(sb->sack_blocks_count),
-							   sb->sack_capacity,
-							   sacks[i],
-							   idx);
-				}
-			}
+			// RFC 6675 5, step 2: more than 2 MSS SACKed above snd_una means the
+			// segment at snd_una is lost, however few ACKs it took to say so (a
+			// single ACK can SACK several segments). Same recovery-point rule
+			if (conn->sack_enabled && sb->c_state != FAST_RECOVERY
+			    && !sndbuf_in_recovery(sb) && sb->snd_una != sb->snd_nxt
+			    && sack_says_lost(conn, sb->snd_una))
+				fast_recovery(conn, out_d);
 			break;
 		}
 
@@ -935,15 +959,14 @@ void rto_callback(void *c)
 		}
 	}
 
-	printf("RTO una=%u nxt=%u flight_segs=%u in_rec=%d fast=%d rto_ms=%u dupacks=%u sacked_segs=%u\n",
-	       sb->snd_una,
-	       sb->snd_nxt,
-	       (sb->snd_nxt - sb->snd_una + conn->snd_mss - 1) / conn->snd_mss,
-	       sndbuf_in_recovery(sb),
-	       sb->c_state == FAST_RECOVERY,
-	       conn->rto_interval,
-	       (unsigned)conn->dup_ack_cnt,
-	       (uint32_t)get_sacked_bytes_count(sb) / conn->snd_mss);
+printf("RTO una=%u flight=%u rxt_nxt=+%u recover=+%u in_rec=%d fast=%d rto_ms=%u blocks:",
+       sb->snd_una, sb->snd_nxt - sb->snd_una, sb->rxt_nxt - sb->snd_una,
+       sb->recover - sb->snd_una, sndbuf_in_recovery(sb),
+       sb->c_state == FAST_RECOVERY, conn->rto_interval);
+for (size_t i = 0; i < sb->sack_blocks_count; i++)
+	printf(" [+%u,+%u)", sb->sack_blocks[i].start_seq - sb->snd_una,
+	       sb->sack_blocks[i].end_seq - sb->snd_una);
+printf("\n");
 
 	sb->c_state = SLOW_START;
 	sb->cwnd = conn->snd_mss;
@@ -1505,6 +1528,8 @@ struct pkt *tcp_try_get_pkt(void *s)
 			return NULL;
 		}
 		p = create_tcp_packet(conn, rxt_seq, rxt_len);
+				if (!p)
+			printf("RXT NULL seq=%u\n", rxt_seq);
 		buff->rxt_nxt += rxt_len;
 		if (conn->is_wndw_probing)
 			stop_wndw_probing(conn);

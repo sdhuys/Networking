@@ -27,7 +27,7 @@ pkt_result send_tcp_down(struct nw_layer *self, struct pkt *packet)
 {
 	uint8_t packet_loss_chance = 5;
 	if (chance(packet_loss_chance)) {
-		printf("\n                                                  PACKET LOSS!!!! \n \n");
+		printf("DROP seq=%u\n", packet->tcp_seq);
 		return SENT;
 	}
 

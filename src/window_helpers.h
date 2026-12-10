@@ -14,6 +14,7 @@ extern "C" {
 
 uint8_t tcp_calc_wndw_scale(size_t buff_capacity);
 uint16_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn);
+bool sack_says_lost(struct tcp_ipv4_conn *conn, uint32_t seq);
 bool tcp_seq_is_lost(struct tcp_ipv4_conn *conn, uint32_t seq);
 uint32_t tcp_pipe(struct tcp_ipv4_conn *conn);
 uint32_t tcp_cwnd_room(struct tcp_ipv4_conn *conn);

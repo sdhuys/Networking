@@ -42,11 +42,14 @@ class Congestion : public StackTest
 		a.opts.sacks = std::move(sacks);
 		inject(a);
 	}
-	// three duplicate ACKs for `hole`, SACKing what came after it
+	// three duplicate ACKs for `hole`, SACKing [sacked_from, sacked_to) in three steps. With
+	// SACK an ACK only counts as a duplicate when it SACKs something new, so each one moves
+	// the right edge, as a real receiver's would
 	void three_dupacks(uint32_t hole, uint32_t sacked_from, uint32_t sacked_to)
 	{
-		for (int i = 0; i < 3; i++)
-			ack_up_to(hole, {{sacked_from, sacked_to}});
+		uint32_t span = sacked_to - sacked_from;
+		for (uint32_t i = 1; i <= 3; i++)
+			ack_up_to(hole, {{sacked_from, sacked_from + span * i / 3}});
 	}
 	// the app writes n bytes; returns the data segments it went out in
 	std::vector<TcpSegment> send(size_t n, uint32_t seed)
@@ -282,6 +285,87 @@ TEST_F(Congestion, FullAckEndsRecoveryWithoutABurst)
 	    << "nothing left in flight: max(FlightSize, MSS) + MSS";
 }
 
+// ---- what counts as a duplicate ACK with SACK (RFC 5681 2, RFC 6675 5)
+
+// finding 52: the peer is sending too, so its ACKs carry data. With SACK they still count as
+// duplicates when they SACK something new. The SACKed bytes stay at 2 MSS or less here, so
+// it's the count that starts recovery, not IsLost
+TEST_F(Congestion, SackDupAcksCountWhenTheyCarryData)
+{
+	auto segs = send(10 * 1400, 16);
+	ack_up_to(segs[1].seq);
+	for (uint32_t i = 1; i <= 3; i++) {
+		TcpSegment a = seg_for(c, ACK);
+		a.ack = segs[1].seq;
+		a.payload = pattern(100, i);
+		a.opts.sacks = {{segs[2].seq, segs[2].seq + 400 * i}};
+		inject(a);
+		c.peer_nxt += 100;
+	}
+	auto r = take_data();
+	EXPECT_TRUE(sent(r, segs[1].seq)) << "three new SACKs on data segments: fast retransmit";
+	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// the same with pure ACKs whose window changes each time (the peer's application reads)
+TEST_F(Congestion, SackDupAcksCountWhenTheWindowChanges)
+{
+	auto segs = send(10 * 1400, 17);
+	ack_up_to(segs[1].seq);
+	for (uint32_t i = 1; i <= 3; i++) {
+		c.peer_window = (uint16_t)(60000 - 1000 * i);
+		ack_up_to(segs[1].seq, {{segs[2].seq, segs[2].seq + 400 * i}});
+	}
+	c.peer_window = 65535;
+	EXPECT_TRUE(sent(take_data(), segs[1].seq)) << "a window change doesn't stop the count";
+	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// an ACK that SACKs nothing new isn't evidence of another arrival: duplicates of segments
+// the peer already had come back with only a D-SACK (netem duplicate does this)
+TEST_F(Congestion, DSackOnlyAcksAreNotDuplicates)
+{
+	auto segs = send(10 * 1400, 18);
+	ack_up_to(segs[1].seq);
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq, {{segs[0].seq, segs[1].seq}}); // D-SACK of segment 0
+	EXPECT_FALSE(sent(take_data(), segs[1].seq)) << "no new SACK information, no recovery";
+	EXPECT_FALSE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// RFC 6675 5: an ACK that moves snd_una and SACKs new data counts as the first duplicate
+TEST_F(Congestion, CumulativeAckWithNewSackCountsAsADuplicate)
+{
+	auto segs = send(10 * 1400, 19);
+	// segment 0 arrived, 1 is lost, the start of 2 arrived
+	ack_up_to(segs[1].seq, {{segs[2].seq, segs[2].seq + 400}});
+	for (uint32_t i = 2; i <= 3; i++)
+		ack_up_to(segs[1].seq, {{segs[2].seq, segs[2].seq + 400 * i}});
+	EXPECT_TRUE(sent(take_data(), segs[1].seq)) << "1 cumulative + 2 duplicates = 3";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// RFC 6675 5, step 2: one ACK SACKing more than 2 MSS above snd_una is enough
+TEST_F(Congestion, OneAckSackingThreeSegmentsStartsRecovery)
+{
+	auto segs = send(10 * 1400, 20);
+	ack_up_to(segs[1].seq);
+	ack_up_to(segs[1].seq, {{segs[2].seq, segs[5].seq}});
+	auto r = take_data();
+	ASSERT_FALSE(r.empty());
+	EXPECT_EQ(r[0].seq, segs[1].seq) << "IsLost(snd_una): no need to wait for 3 ACKs";
+	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
 // ---- go-back-N after an RTO
 
 // moved from open findings (25d): after an RTO everything in flight counts as lost. Once the
@@ -336,7 +420,9 @@ TEST_F(Congestion, RtoForgetsSackedSegments)
 {
 	auto segs = send(6 * 1400, 13);
 	ASSERT_GE(segs.size(), 5u);
-	ack_up_to(segs[0].seq, {{segs[2].seq, c.stack_nxt}}); // one duplicate ACK, no recovery
+	// one duplicate ACK SACKing 2 and 3: exactly 2 MSS above the holes, not enough for recovery
+	ack_up_to(segs[0].seq, {{segs[2].seq, segs[4].seq}});
+	ASSERT_FALSE(info(c).in_recovery);
 	advance(info(c).rto_ms);
 	auto r = take_data();
 	ASSERT_EQ(seqs(r), std::vector<uint32_t>{segs[0].seq});
