@@ -4,9 +4,7 @@
 // popped (finding 19).
 
 #include "fake_env.h"
-extern "C" {
-#include "heap.h" // heap_destroy; has no extern "C" of its own
-}
+#include "heap.h" // heap_destroy
 #include "timer.h"
 
 #include <gtest/gtest.h>

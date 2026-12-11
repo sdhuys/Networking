@@ -6,13 +6,11 @@
 #include "harness.h"
 
 #include "checksum.h"
+#include "heap.h"
 #include "nw_interface.h"
 #include "queue.h"
 #include "routing_table.h"
 #include "sockfd_manager.h"
-extern "C" {
-#include "heap.h" // has no extern "C" of its own
-}
 
 #include <gtest/gtest.h>
 
