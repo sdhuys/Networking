@@ -175,7 +175,7 @@ far:
 | 22 | `close_test.cpp` |
 | 23 | `timestamps_test.cpp` |
 | 24 | `rtt_test.cpp` |
-| 25a, 25b, 25c, 25d | `congestion_test.cpp` |
+| 25a, 25b, 25c, 25d, 52, 53, 54 | `congestion_test.cpp` |
 | 27 | `handshake_test.cpp` |
 | 28 | `handshake_test.cpp`, `cookie_test.cpp` |
 | 30 | `network_test.cpp` |

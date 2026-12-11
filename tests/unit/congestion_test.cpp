@@ -404,6 +404,27 @@ TEST_F(Congestion, OneAckSackingThreeSegmentsStartsRecovery)
 	drain_out();
 }
 
+// finding 53: the retransmission couldn't be built (packet pool empty). The cursor stays on
+// the hole, and the next chance to send resends it, without waiting for the RTO
+TEST_F(Congestion, RetransmissionWaitsForAFreePacket)
+{
+	auto segs = send(10 * 1400, 25);
+	ack_up_to(segs[1].seq, {{segs[2].seq, segs[5].seq}}); // 3 MSS above 1: recovery
+	std::vector<void *> held; // the stack sends when pumped: empty the pool first
+	while (void *p = th_pkt_alloc())
+		held.push_back(p);
+	auto r = take_data();
+	for (void *p : held)
+		th_pkt_release(p);
+	ASSERT_FALSE(sent(r, segs[1].seq)) << "precondition: no packet for the retransmission";
+	ASSERT_TRUE(info(c).in_recovery);
+
+	ack_up_to(segs[1].seq, {{segs[2].seq, segs[6].seq}}); // new SACK info: try again
+	EXPECT_TRUE(sent(take_data(), segs[1].seq)) << "the hole is resent once a packet is free";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
 // ---- losses in data sent during recovery (above recover)
 
 // RFC 6675 NextSeg looks for lost holes up to snd_nxt: a hole in data sent during the recovery
@@ -601,6 +622,38 @@ TEST_F(CongestionNewReno, FastRecoveryInflatesCwnd)
 
 // without SACK we only know about the hole the ACKs point at: one retransmission per partial
 // ACK, and the rest of the window isn't resent blindly
+// Reno: the inflation is what keeps the ACK clock running during recovery. Once the
+// duplicate ACKs have lifted cwnd one MSS above what's in flight, new data goes out on that
+// duplicate ACK, not only when recovery ends
+TEST_F(CongestionNewReno, InflationSendsNewDataOnceCwndExceedsFlight)
+{
+	auto segs = send(10 * 1400, 26);
+	app_write(c, pattern(5 * 1400, 27)); // waits: no room yet
+	ack_up_to(segs[1].seq);
+	for (int i = 0; i < 3; i++)
+		ack_up_to(segs[1].seq);
+	auto r = take_data();
+	ASSERT_FALSE(r.empty());
+	ASSERT_EQ(r[0].seq, segs[1].seq) << "fast retransmit";
+
+	bool got_new = false;
+	for (int k = 0; k < 12 && !got_new; k++) {
+		th_conn_info b = info(c);
+		ack_up_to(segs[1].seq);
+		auto out = take_data();
+		th_conn_info a = info(c);
+		bool fits = a.cwnd >= (b.snd_nxt - b.snd_una) + a.snd_mss;
+		for (auto &s : out)
+			if (!seq_lt(s.seq, b.snd_nxt))
+				got_new = true;
+		EXPECT_EQ(got_new, fits) << "duplicate ACK " << k + 4 << ": cwnd " << a.cwnd
+					 << ", in flight " << b.snd_nxt - b.snd_una;
+	}
+	EXPECT_TRUE(got_new) << "inflation never let new data out";
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
 TEST_F(CongestionNewReno, PartialAckRetransmitsOneSegment)
 {
 	auto segs = send(10 * 1400, 15);
