@@ -1541,11 +1541,11 @@ struct pkt *tcp_try_get_pkt(void *s)
 			return NULL;
 		}
 		p = create_tcp_packet(conn, rxt_seq, rxt_len);
-		if (!p)
-			printf("RXT NULL seq=%u\n", rxt_seq);
-		buff->rxt_nxt += rxt_len;
-		if (conn->is_wndw_probing)
-			stop_wndw_probing(conn);
+		if (p) {
+			buff->rxt_nxt += rxt_len;
+			if (conn->is_wndw_probing)
+				stop_wndw_probing(conn);
+		}
 		tcp_unlock_conn(conn);
 		return p;
 	}

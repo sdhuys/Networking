@@ -104,7 +104,7 @@ bool sack_says_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
 // How many bytes of the hole [from, from + len) count as lost. All bytes of a hole have the
 // same SACKed data above them, so the RTO and SACK rules cover the whole hole; the ACKs
 // pointing at snd_una only prove its first segment lost
-uint32_t tcp_hole_lost_bytes(struct tcp_ipv4_conn *conn, uint32_t from, uint32_t len)
+static uint32_t tcp_hole_lost_bytes(struct tcp_ipv4_conn *conn, uint32_t from, uint32_t len)
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
 	if (sb->c_state != FAST_RECOVERY && tcp_seq_before(from, sb->recover))
