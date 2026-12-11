@@ -29,6 +29,7 @@
 #include "timer.h"
 #include "timer_worker.h"
 #include "udp.h"
+#include "window_helpers.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -398,6 +399,7 @@ bool th_conn_lookup(th_stack *s,
 	out->rcv_mss = c->rcv_mss;
 	out->cwnd = c->snd_buffer.cwnd;
 	out->ssthresh = c->snd_buffer.ssthresh;
+	out->pipe = tcp_pipe(c);
 	out->rto_ms = c->rto_interval;
 	out->sack_enabled = c->sack_enabled;
 	out->ts_enabled = c->ts_enabled;

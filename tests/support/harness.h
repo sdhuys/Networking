@@ -40,6 +40,7 @@ struct th_conn_info {
 	uint32_t rcv_nxt, rcv_wnd;
 	uint32_t snd_mss, rcv_mss;
 	uint32_t cwnd, ssthresh;
+	uint32_t pipe; // RFC 6675 pipe, as tcp_pipe computes it
 	uint32_t rto_ms;
 	bool sack_enabled, ts_enabled, wscale_enabled;
 	bool in_recovery, zero_window_probing; // in_recovery: snd_una before recover

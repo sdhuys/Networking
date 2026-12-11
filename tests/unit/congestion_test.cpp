@@ -71,6 +71,44 @@ class Congestion : public StackTest
 				return true;
 		return false;
 	}
+	// SACK fast recovery for a lost segment 1 of ten, then new data sent during the recovery
+	// of which the first segment (n0) is lost too, with 4 segments SACKed above it.
+	// Returns with n0 just resent
+	struct LossAboveRecover {
+		uint32_t seg1, old_recover, n0, n0_end, end;
+		th_conn_info before; // right after the first cut
+		std::vector<TcpSegment> resent;
+	};
+	LossAboveRecover loss_above_recover()
+	{
+		LossAboveRecover s;
+		uint32_t mss = info(c).snd_mss;
+		auto segs = send(10 * mss, 21); // ten full segments
+		s.seg1 = segs[1].seq;
+		s.old_recover = c.stack_nxt;
+		ack_up_to(s.seg1, {{segs[2].seq, segs[5].seq}}); // 3 MSS above 1: recovery
+		take_data();					 // segment 1 resent
+		s.before = info(c);
+
+		// the rest of the old window arrives: room for new data
+		ack_up_to(s.seg1, {{segs[2].seq, s.old_recover}});
+		// exactly n0..n4: nothing else in flight when n0 turns out lost, so its resend
+		// only fits if pipe leaves the lost hole out
+		auto fresh = send(5 * mss, 22);
+		s.n0 = fresh.at(0).seq;
+		s.n0_end = s.n0 + mss;
+		// n1 and n2 arrive, n0 doesn't: 2 MSS above it isn't enough yet
+		ack_up_to(s.seg1, {{segs[2].seq, s.old_recover}, {s.n0_end, s.n0_end + 2 * mss}});
+		for (auto &f : take_data())
+			fresh.push_back(f);
+		if (fresh.size() < 5)
+			throw std::runtime_error("not enough new data went out during recovery");
+		// n1..n4 arrive: n0 is lost
+		s.end = s.n0_end + 4 * mss;
+		ack_up_to(s.seg1, {{segs[2].seq, s.old_recover}, {s.n0_end, s.end}});
+		s.resent = take_data();
+		return s;
+	}
 	// fast retransmit, a full ACK, then slow start back up to ssthresh: leaves the connection
 	// in congestion avoidance. (The full ACK leaves cwnd at FlightSize + MSS, RFC 6582.)
 	th_conn_info enter_congestion_avoidance()
@@ -362,6 +400,97 @@ TEST_F(Congestion, OneAckSackingThreeSegmentsStartsRecovery)
 	ASSERT_FALSE(r.empty());
 	EXPECT_EQ(r[0].seq, segs[1].seq) << "IsLost(snd_una): no need to wait for 3 ACKs";
 	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// ---- losses in data sent during recovery (above recover)
+
+// RFC 6675 NextSeg looks for lost holes up to snd_nxt: a hole in data sent during the recovery
+// is resent in this recovery, not after it ends
+TEST_F(Congestion, SackHoleAboveRecoverIsResentDuringRecovery)
+{
+	auto s = loss_above_recover();
+	EXPECT_TRUE(sent(s.resent, s.n0)) << "n0 has 4 MSS SACKed above it: lost, resend it now";
+	EXPECT_TRUE(info(c).in_recovery);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// that loss is a new event: one more cut when it's found, and recover moves past it
+TEST_F(Congestion, LossAboveRecoverCutsOnceWhenFound)
+{
+	auto s = loss_above_recover();
+	th_conn_info i = info(c);
+	uint32_t want = std::max(s.before.cwnd / 2, 2 * i.snd_mss);
+	EXPECT_EQ(i.ssthresh, want) << "halve the reduced rate";
+	EXPECT_EQ(i.cwnd, want);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+}
+
+// the resent segment 1 arrives before the resent n0: the ACK reaches the old recover with n0
+// still missing. Recovery goes on (recover moved), and there is no third cut
+TEST_F(Congestion, LossAboveRecoverNoExtraCutWhenItsResendArrivesLate)
+{
+	auto s = loss_above_recover();
+	uint32_t ssthresh = info(c).ssthresh;
+	ack_up_to(s.n0, {{s.n0_end, s.end}});
+	take_data();
+	EXPECT_TRUE(info(c).in_recovery) << "recover moved past n0";
+	EXPECT_EQ(info(c).ssthresh, ssthresh);
+	ack_up_to(c.stack_nxt);
+	take_data();
+	EXPECT_FALSE(info(c).in_recovery);
+	EXPECT_EQ(info(c).ssthresh, ssthresh);
+	drain_out();
+}
+
+// ... or both resends arrive together: the same single extra cut
+TEST_F(Congestion, LossAboveRecoverNoExtraCutWhenBothResendsArriveTogether)
+{
+	auto s = loss_above_recover();
+	uint32_t ssthresh = info(c).ssthresh;
+	ack_up_to(s.end);
+	take_data();
+	EXPECT_EQ(info(c).ssthresh, ssthresh);
+	ack_up_to(c.stack_nxt);
+	drain_out();
+	EXPECT_EQ(info(c).ssthresh, ssthresh);
+}
+
+// after an RTO the same: once go-back-N has passed recover and new data went out, a hole in
+// that new data with 3 segments SACKed above it is resent without waiting for recovery to end.
+// No extra cut there: the RTO already started over from 1 MSS
+TEST_F(Congestion, SackHoleAboveRecoverAfterAnRtoIsResent)
+{
+	uint32_t mss = info(c).snd_mss;
+	auto segs = send(4 * mss, 23);
+	advance(info(c).rto_ms);
+	ASSERT_EQ(seqs(take_data()), std::vector<uint32_t>{segs[0].seq});
+	app_write(c, pattern(10 * mss, 24)); // waits behind go-back-N
+	ack_up_to(segs[1].seq);
+	take_data(); // 1, 2
+	ack_up_to(segs[3].seq);
+	auto r = take_data(); // 3, then new data
+	ASSERT_FALSE(r.empty());
+	ASSERT_EQ(r[0].seq, segs[3].seq);
+	ASSERT_GE(r.size(), 3u) << "new data goes out once go-back-N reached recover";
+	uint32_t n0 = r[1].seq, n0_end = n0 + mss;
+	// n0 is lost; SACK each new segment as it goes out, so pipe drops and more go out
+	for (int round = 0; seq_lt(c.stack_nxt, n0_end + 3 * mss); round++) {
+		ASSERT_LT(round, 10) << "new data stopped flowing";
+		ack_up_to(segs[3].seq, {{n0_end, c.stack_nxt}});
+		auto more = take_data();
+		ASSERT_FALSE(sent(more, n0)) << "under 3 MSS SACKed above n0: not lost yet";
+	}
+	uint32_t ssthresh = info(c).ssthresh;
+	// n1 and n2 SACKed; n0 isn't lost yet, so it still counts as in flight
+	EXPECT_EQ(info(c).pipe, (c.stack_nxt - segs[3].seq) - 2 * mss);
+	ack_up_to(segs[3].seq, {{n0_end, n0_end + 3 * mss}}); // n1..n3: n0 is lost
+	EXPECT_TRUE(sent(take_data(), n0)) << "resent before go-back-N's recovery ends";
+	EXPECT_TRUE(info(c).in_recovery);
+	EXPECT_EQ(info(c).ssthresh, ssthresh) << "no extra cut after an RTO";
 	ack_up_to(c.stack_nxt);
 	drain_out();
 }

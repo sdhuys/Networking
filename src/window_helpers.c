@@ -82,13 +82,9 @@ uint8_t tcp_calc_wndw_scale(size_t buff_capacity)
 	return scale;
 }
 
-// RFC 6675 IsLost, plus two cases where we know more:
-// - after an RTO (or a SYN resend), everything up to recover is lost: go-back-N
-// - in fast recovery, the hole at snd_una: the ACK that started recovery, or a partial ACK,
-//   points at it, and it was sent before what that ACK answers (all NewReno knows)
-// With SACK, any other hole counts as lost once more than 2 MSS above it is SACKed: three
-// segments arrived after it, the same evidence as three duplicate ACKs (DupThresh = 3).
-// the RFC 6675 rule on its own: more than 2 MSS SACKed above seq
+// RFC 6675 IsLost: SACK based loss detection, any hole counts as lost once more than 2 MSS above it
+// is SACKed: three segments arrived after it, the same evidence as three duplicate ACKs (DupThresh
+// = 3).
 bool sack_says_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
@@ -105,12 +101,30 @@ bool sack_says_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
 	return sacked_above > 2 * conn->snd_mss;
 }
 
-bool tcp_seq_is_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
+// How many bytes of the hole [from, from + len) count as lost. All bytes of a hole have the
+// same SACKed data above them, so the RTO and SACK rules cover the whole hole; the ACKs
+// pointing at snd_una only prove its first segment lost
+uint32_t tcp_hole_lost_bytes(struct tcp_ipv4_conn *conn, uint32_t from, uint32_t len)
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	if (sb->c_state != FAST_RECOVERY)
-		return true;
-	return seq == sb->snd_una || sack_says_lost(conn, seq);
+	if (sb->c_state != FAST_RECOVERY && tcp_seq_before(from, sb->recover))
+		return len; // after an RTO: everything sent before it
+	if (sack_says_lost(conn, from))
+		return len; // RFC 6675 IsLost
+	if (sb->c_state == FAST_RECOVERY && from == sb->snd_una)
+		return len < conn->snd_mss ? len : conn->snd_mss;
+	return 0;
+}
+
+bool tcp_seq_is_lost(struct tcp_ipv4_conn *conn, uint32_t seq)
+{
+	return tcp_hole_lost_bytes(conn, seq, 1) > 0;
+}
+
+uint32_t tcp_rxt_limit(struct tcp_ipv4_conn *conn)
+{
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	return conn->sack_enabled ? sb->snd_nxt : sb->recover;
 }
 
 // RFC 6675 pipe: bytes we consider still in the network =>
@@ -144,26 +158,23 @@ uint32_t tcp_pipe(struct tcp_ipv4_conn *conn)
 	}
 
 	// now all blocks i.. start strictly after `from` (sorted, and insert_ooo_segment merges
-	// blocks that overlap or touch): each hole is [from, next block's start or recover)
+	// blocks that overlap or touch): each hole is [from, next block's start or limit).
+	// With SACK the walk goes up to snd_nxt: data sent after the loss can be lost too
+	uint32_t limit = tcp_rxt_limit(conn);
 	uint32_t lost = 0;
-	for (; tcp_seq_before(from, sb->recover); i++) {
+	while (tcp_seq_before(from, limit)) {
 		bool have_blk = i < sb->sack_blocks_count;
-		uint32_t hole_end = sb->recover;
-		if (have_blk && tcp_seq_before(sb->sack_blocks[i].start_seq, sb->recover))
+		uint32_t hole_end = limit;
+		if (have_blk && tcp_seq_before(sb->sack_blocks[i].start_seq, limit))
 			hole_end =
-			    sb->sack_blocks[i].start_seq; // a block past recover doesn't bound it
-		uint32_t len = hole_end - from;		  // > 0 by the invariant
+			    sb->sack_blocks[i].start_seq; // a block past limit doesn't bound it
 
-		// in FAST_RECOVERY a hole's bytes all have the same SACKed data above them => ALL
-		// LOST or NOT.
-		// IF !FAST_RECOVERY => RTO, sacked accounting wiped, count everything lost
-		if (sb->c_state != FAST_RECOVERY || sack_says_lost(conn, from))
-			lost += len;
-		// SACK can't tell (off, or too little SACKed above?), but the duplicate or partial
-		// ACKs point at snd_una: its first segment is lost
-		else if (from == sb->snd_una)
-			lost += len < conn->snd_mss ? len : conn->snd_mss;
-		from = have_blk ? sb->sack_blocks[i].end_seq : sb->recover;
+		uint32_t len = hole_end - from; // > 0 by the invariant
+
+		lost += tcp_hole_lost_bytes(conn, from, len);
+
+		from = have_blk ? sb->sack_blocks[i].end_seq : limit;
+		i++;
 	}
 	return pipe > lost ? pipe - lost : 0;
 }
