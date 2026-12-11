@@ -153,7 +153,6 @@ void delayed_ack_callback(void *c);
 void zwp_callback(void *c);
 void rto_callback(void *c);
 void time_wait_callback(void *c);
-void fast_recovery(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d);
 void stop_wndw_probing(struct tcp_ipv4_conn *conn);
 void start_wndw_probing(struct tcp_ipv4_conn *conn);
 

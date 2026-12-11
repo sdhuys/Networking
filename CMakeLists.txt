@@ -62,6 +62,7 @@ set(STACK_SOURCES
   src/tcp_conn_htable.c
   src/tcp_listener_htable.c
   src/tcp_listener_socket.c
+  src/tcp_loss_recovery.c
   src/tcp_options.c
   src/tcp_segment.c
   src/timer.c

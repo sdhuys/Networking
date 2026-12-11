@@ -12,6 +12,7 @@
 #include "tcp.h"
 #include "tcp_conn_htable.h"
 #include "tcp_listener_socket.h"
+#include "tcp_loss_recovery.h"
 #include "tcp_options.h"
 #include "tcp_segment.h"
 #include "time_now.h"
@@ -1010,35 +1011,6 @@ void time_wait_callback(void *c)
 		tcp_execute_deffered_work(conn, &d);
 }
 
-// Halves the sending rate and marks data sent (snd_nxt) when loss happened
-// Used for the loss that starts fast recovery, and again for a loss found in data sent
-// during fast recovery (above recover), which went out at the reduced rate => a new event.
-// - First loss: ssthresh = max(FlightSize / 2, 2 MSS), RFC 5681 (eq. 4). Not cwnd: it can
-//   be far above what was actually sent (app-limited, small peer window).
-// - During fast recovery: FlightSize still counts the old window's SACKed data, so it
-//   doesn't measure the reduced rate; cwnd does. Halve that (as Linux does for every loss).
-// !!! Call before changing c_state: it decides which case this is !!!
-static void tcp_loss_event(struct tcp_ipv4_conn *conn)
-{
-	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	uint32_t base = sb->c_state == FAST_RECOVERY ? sb->cwnd : sb->snd_nxt - sb->snd_una;
-	sb->ssthresh = base / 2 > 2 * conn->snd_mss ? base / 2 : 2 * conn->snd_mss;
-	sb->cwnd = sb->ssthresh;
-	sb->ca_bytes_acked = 0;
-	sb->recover = sb->snd_nxt;
-}
-
-void fast_recovery(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
-{
-	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	tcp_loss_event(conn);
-	sb->c_state = FAST_RECOVERY;
-	if (!conn->sack_enabled)
-		sb->cwnd += 3 * conn->snd_mss; // Reno: the 3 segments that left the network
-	sb->rxt_nxt = sb->snd_una;
-	d->notify_TX_snd = true;
-}
-
 void client_init_tcp_connection(struct tcp_ipv4_conn *conn)
 {
 	uint32_t iss = generate_random_iss();
@@ -1467,50 +1439,6 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 
 	///////////////////////////////////////////////////////
 	return p;
-}
-
-// RFC 6675 NextSeg, find next lost hole to retransmit, if any
-// starts at the cursor (never before snd_una), skips SACKed data, and stops at the next
-// SACKed block, at recover or at one MSS
-static bool tcp_next_retransmission(struct tcp_ipv4_conn *conn,
-				    uint32_t *seq_out,
-				    uint32_t *len_out)
-{
-	struct byte_snd_buffer *sb = &conn->snd_buffer;
-	if (!sndbuf_in_recovery(sb))
-		return false;
-	// if ACKs coming in overtook the cursor
-	if (tcp_seq_before(sb->rxt_nxt, sb->snd_una))
-		sb->rxt_nxt = sb->snd_una; // skip ACKd data
-
-	// skip SACKED data (blocks are sorted)
-	uint32_t start = sb->rxt_nxt;
-	size_t i = 0;
-	for (; i < sb->sack_blocks_count; i++) {
-		struct ooo_seg *blk = &sb->sack_blocks[i];
-		if (tcp_seq_before_eq(blk->end_seq, start))
-			continue;
-		if (tcp_seq_after(blk->start_seq, start))
-			break;
-		start = blk->end_seq;
-	}
-	sb->rxt_nxt = start;
-
-	// nothing (known) lost from here on: wait for ACKs to end recovery, or for more SACK
-	// blocks to confirm a loss.
-	// With SACK we look up to snd_nxt: data sent after the loss (above recover) can be lost
-	// too (RFC 6675 NextSeg). Without SACK only the hole at snd_una is known: up to recover
-	uint32_t limit = tcp_rxt_limit(conn);
-	if (!tcp_seq_before(start, limit) || !tcp_seq_is_lost(conn, start))
-		return false;
-
-	uint32_t end = limit;
-	if (i < sb->sack_blocks_count && tcp_seq_before(sb->sack_blocks[i].start_seq, end))
-		end = sb->sack_blocks[i].start_seq;
-	uint32_t len = end - start;
-	*seq_out = start;
-	*len_out = len > conn->snd_mss ? conn->snd_mss : len;
-	return true;
 }
 
 struct pkt *tcp_try_get_pkt(void *s)

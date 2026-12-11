@@ -26,10 +26,10 @@
 #include "tcp_common_types.h"
 #include "tcp_conn_htable.h"
 #include "tcp_conn_socket.h"
+#include "tcp_loss_recovery.h"
 #include "timer.h"
 #include "timer_worker.h"
 #include "udp.h"
-#include "window_helpers.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
