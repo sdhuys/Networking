@@ -6,6 +6,10 @@
 # Each scenario starts interop_peer (which creates tap0 = 192.168.100.1, stack = .2),
 # runs a Linux peer against it, and checks the data echoed back is identical.
 # Impairments: netem on tap0 affects Linux -> stack; STACK_DROP_PCT affects stack -> Linux.
+# STACK_DROP_SEED picks which segments the stack drops (default: the same ones every run;
+# "random": a new seed each run, written to interop-logs/<case>.stack.err to repeat it).
+# sudo drops the caller's environment, so pass it through sudo:
+#   sudo STACK_DROP_SEED=3 ONLY=loss_from_stack tests/interop/run_interop.sh build/interop_peer
 # Logs and packet captures (if tcpdump is installed) go to interop-logs/.
 #
 # Needs: root, python3, iproute2 (tc) with the netem module; tcpdump optional.
@@ -55,7 +59,7 @@ run_case() {
 	local log="$LOGS/$name"
 	local before after rc peer_pid cap_pid=""
 	before=$(csum_errors)
-	echo "=== $name: $mode, ${bytes} bytes x $conns, netem='${netem:-none}', stack drop ${drop}%"
+	echo "=== $name: $mode, ${bytes} bytes x $conns, netem='${netem:-none}', stack drop ${drop}% (seed ${STACK_DROP_SEED:-default})"
 	if [[ -n $netem && $HAVE_NETEM -eq 0 ]]; then
 		echo "  SKIP (needs netem)"; SKIP=$((SKIP+1)); return
 	fi

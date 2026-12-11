@@ -9,7 +9,9 @@
 //       reading the echo, and checks the echo matches. Exit code 0 = all matched.
 //
 // The TAP device is tap0 at 192.168.100.1/24; the stack is 192.168.100.2.
-// STACK_DROP_PCT=n makes the stack drop n% of the TCP segments it sends.
+// STACK_DROP_PCT=n makes the stack drop n% of the TCP segments it sends; STACK_DROP_SEED=s
+// picks which ones (default: the same drops every run; "random": a new seed each run, printed
+// to stderr).
 
 #include "api.h"
 #include "buffer_pool.h"
@@ -64,7 +66,7 @@ static void start_stack(void)
 	const mac_address_t stack_mac = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
 
 	hash_init();
-	fake_drop_percent_from_env();
+	fake_drop_from_env();
 
 	char name[] = TAP_NAME;
 	int fd = tap_setup(name, tap_ip, mask, STACK_MTU);

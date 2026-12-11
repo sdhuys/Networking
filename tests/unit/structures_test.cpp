@@ -9,6 +9,7 @@
 #include "heap.h"
 #include "nw_interface.h"
 #include "queue.h"
+#include "random.h"
 #include "routing_table.h"
 #include "sockfd_manager.h"
 
@@ -221,6 +222,32 @@ TEST(PacketPool, RetainAndReleaseCountReferences)
 	EXPECT_EQ(th_pool_free_count(), before - 1) << "still referenced: not back in the pool";
 	th_pkt_release(p);
 	EXPECT_EQ(th_pool_free_count(), before) << "last release returns it";
+}
+
+// ------------------------------------------------------------------ the fake drop generator
+
+// the seed picks which sends are dropped: the same seed repeats the same drops, another seed
+// gives other drops at the same rate, and seed 0 is the default rather than a stuck generator
+TEST(FakeDrops, SeedPicksTheDrops)
+{
+	auto draws = [](uint32_t seed, int n) {
+		fake_set_drop_seed(seed);
+		std::vector<bool> v;
+		for (int i = 0; i < n; i++)
+			v.push_back(chance(0));
+		return v;
+	};
+	fake_set_drop_percent(3);
+	EXPECT_EQ(draws(1, 2000), draws(1, 2000)) << "same seed, same drops";
+	EXPECT_NE(draws(1, 2000), draws(2, 2000)) << "another seed, other drops";
+	EXPECT_EQ(draws(0, 2000), draws(0, 2000));
+	for (uint32_t seed : {0u, 1u, 2u, 3u, 8u}) {
+		auto v = draws(seed, 100000);
+		double pct = 100.0 * std::count(v.begin(), v.end(), true) / v.size();
+		EXPECT_NEAR(pct, 3.0, 0.3) << "seed " << seed;
+	}
+	fake_set_drop_percent(0);
+	fake_set_drop_seed(0);
 }
 
 TEST(PacketPool, EmptyPoolReturnsNull)

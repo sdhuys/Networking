@@ -10,9 +10,11 @@ extern "C" {
 uint64_t fake_clock_ms(void);
 void fake_clock_advance(uint64_t ms);
 
-// fake_random.c (all test builds): percentage of outgoing TCP segments the stack drops
+// fake_random.c (all test builds): percentage of outgoing TCP segments the stack drops, and
+// the seed that picks which ones (default: a fixed seed, the same drops every run)
 void fake_set_drop_percent(uint8_t percent);
-void fake_drop_percent_from_env(void); // reads STACK_DROP_PCT
+void fake_set_drop_seed(uint32_t seed); // 0: back to the default seed
+void fake_drop_from_env(void);		// reads STACK_DROP_PCT and STACK_DROP_SEED
 
 #ifdef __cplusplus
 }

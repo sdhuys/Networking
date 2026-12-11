@@ -11,8 +11,8 @@ Three levels, from fast and exact to slow and realistic:
 Nothing in `src/` was changed for the tests. They link two replacements instead:
 `tests/fakes/fake_time.c` (a clock the unit tests move by hand) and
 `tests/fakes/fake_random.c` (the 5% send-side drop in `send_tcp_down` becomes 0% unless a test or
-`STACK_DROP_PCT` asks for it). The main `networking` binary still links the real `time_now.c` and
-`random.c`.
+`STACK_DROP_PCT` asks for it; see "Choosing the stack's drops" below). The main `networking`
+binary still links the real `time_now.c` and `random.c`.
 
 ## Building and running
 
@@ -111,6 +111,51 @@ sudo ONLY=delay_stack_server tests/interop/run_interop.sh build/interop_peer
 Without `ONLY`, every scenario runs. Scenarios that don't match are skipped silently and don't
 count in the totals. `sudo` accepts `VAR=value` before the command, so the variable reaches the
 script.
+
+#### Choosing the stack's drops
+
+`STACK_DROP_PCT` sets how many of the TCP segments the stack sends are dropped (every segment
+counts: data, retransmissions and pure ACKs). `STACK_DROP_SEED` decides which ones:
+
+| `STACK_DROP_SEED` | drops |
+|---|---|
+| unset, or `0` | the default seed: the same drops on every run |
+| a number (decimal, or hex with `0x`) | that seed's drops; the same number repeats them |
+| `random` | a new seed each run, written to `interop-logs/<case>.stack.err` as `STACK_DROP_SEED=<n>` |
+
+`sudo` clears your environment, so put the variables after it, not before:
+
+```sh
+sudo STACK_DROP_SEED=3 ONLY=loss_from_stack tests/interop/run_interop.sh build/interop_peer
+```
+
+The scenario's header line shows the seed it ran with, e.g. `stack drop 3% (seed 3)`.
+
+**Comparing builds.** One seed is one loss pattern, and the rate depends mostly on how many of
+those losses end in an RTO, so a single run says little. Run each build over the same seeds and
+compare the spread, not one number:
+
+```sh
+for seed in 1 2 3 4 5 6 7 8; do
+  sudo STACK_DROP_SEED=$seed ONLY=loss_from_stack tests/interop/run_interop.sh build/interop_peer | grep MB/s
+done
+```
+
+**Looking for new problems.** Run with `STACK_DROP_SEED=random` a few times. When a run fails or
+looks odd, take its seed from the log and run it again:
+
+```sh
+sudo STACK_DROP_SEED=random ONLY=loss_from_stack tests/interop/run_interop.sh build/interop_peer
+grep STACK_DROP_SEED interop-logs/loss_from_stack.stack.err   # e.g. STACK_DROP_SEED=384363570
+sudo STACK_DROP_SEED=384363570 ONLY=loss_from_stack tests/interop/run_interop.sh build/interop_peer
+```
+
+A seed fixes which *sends* are dropped (the 30th, the 61st, ...), not which segments. In the echo
+scenarios the stack's pure ACKs for Linux's data interleave with its data segments depending on
+timing, so a repeat comes close to the original run but isn't always identical.
+
+Unit tests set the same controls directly with `fake_set_drop_percent` and `fake_set_drop_seed`
+(`tests/fakes/fake_env.h`); `fake_set_drop_seed(0)` goes back to the default seed.
 
 #### What Linux's TCP did
 
