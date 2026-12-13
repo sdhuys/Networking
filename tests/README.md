@@ -4,7 +4,7 @@ Three levels, from fast and exact to slow and realistic:
 
 | Suite | What it runs | Time | Finds |
 |---|---|---|---|
-| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 200 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
+| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 260 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
 | `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 12 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
@@ -191,29 +191,28 @@ All scenarios pass. The rates say how well recovery works:
 | Scenario | Rate | Limited by |
 |---|---|---|
 | clean scenarios | ~10 MB/s | the TAP link |
-| `loss_from_stack` (the stack drops 3% of what it sends) | 1.5–3.9 MB/s | the benchmark for the stack as a sender. SACK recovery resends every lost hole in one round trip and go-back-N follows an RTO. Was 0.06–0.18 MB/s with a fixed 1 s RTO, 0.7–0.9 MB/s with RTT estimation; on the same machine as these runs, 0.3–0.9 MB/s before loss recovery (25c, 25d) |
+| `loss_from_stack` (the stack drops 3% of what it sends) | 1.7–6.2 MB/s over seeds 1–8 (median about 3.8) | the benchmark for the stack as a sender. SACK recovery resends every lost hole in one round trip and go-back-N follows an RTO. Was 0.06–0.18 MB/s with a fixed 1 s RTO, 0.7–0.9 MB/s with RTT estimation; on the same machine as these runs, 0.3–0.9 MB/s before loss recovery (25c, 25d) |
 | `delay_stack_server` (20 ± 5 ms jitter, which reorders) | 2–3.5 MB/s | Linux's ramp-up after recovery; was 0.41 MB/s before the stack sent D-SACKs |
 | `reorder_to_stack` (a quarter of the packets skip a 10 ms delay) | 0.9–3.4 MB/s | Linux treats reordering by a full round trip as loss, even with D-SACKs; a regression check, not a benchmark |
 
 Rates vary between runs when netem adds randomness; compare several runs.
 
-## Disabled tests: open review findings
+## Tests for review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open (none at the moment). Each describes the RFC behaviour and
-fails on current main for the reason the finding gives, so they're disabled (`DISABLED_`
-prefix).
+No test is disabled: every review finding that had a test is fixed. The findings still open
+(16, 36, 37, 49) came from reading the code and have no test yet.
 
-Run them once, without changing code, on the binary directly (`ctest` and `check` only list them
-as "Not Run (Disabled)"):
+For a new finding, write a test that describes the RFC behaviour and fails on current main for
+the reason the finding gives. Put it in the suite it belongs to, disabled with the `DISABLED_`
+prefix and named after the finding (`DISABLED_F55_...`), until the fix lands. Run disabled tests
+on the binary directly (`ctest` and `check` only list them as "Not Run (Disabled)"):
 
 ```sh
-./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='Open*'
-./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F16*'   # one finding (F + its number)
+./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F55*'   # F + the finding's number
 ```
 
-When you fix a finding and its test passes, enable it for good: remove the `DISABLED_` prefix and
-move the test into the suite it belongs to, so it guards against regressions. Fixed findings so
-far:
+When the fix lands and the test passes, remove the prefix, so it guards against regressions.
+Fixed findings and their tests:
 
 | Finding | Tests now in |
 |---|---|
@@ -302,7 +301,6 @@ tests/
                structures     heap, queue, packet pool and ring, socket fds, checksums, routing
                               table
                timer          the timer manager and timer_should_execute() on their own
-               open_findings  disabled tests for review findings still open
   system/      link.hpp (simulated link), transfer_test.cpp
   interop/     interop_peer.c, linux_peer.py, run_interop.sh
 ```
