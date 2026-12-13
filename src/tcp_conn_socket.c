@@ -892,8 +892,7 @@ void zwp_callback(void *c)
 	struct tcp_context *cntx = conn->tcp_layer->context;
 	struct timer_manager *mngr = cntx->timer_mgr;
 
-	struct byte_snd_buffer *sb = &conn->snd_buffer;
-
+	struct byte_snd_buffer *sb = &conn->snd_buffer;	
 	struct tcp_deferred_work d = {0};
 	pthread_mutex_lock(&conn->lock);
 
@@ -905,8 +904,7 @@ void zwp_callback(void *c)
 
 	// the window is open, but too small for send rules 1-3: send what fits (rule 4). The ACK
 	// for that data drives the next decision, so the timer isn't re-armed
-	uint32_t sent_unacked = sb->snd_nxt - sb->snd_una;
-	if (sb->snd_wnd > sent_unacked) {
+	if (sb->snd_wnd > 0) {
 		conn->is_wndw_probing = false;
 		conn->sws_override = true;
 		d.notify_TX_snd = true;
