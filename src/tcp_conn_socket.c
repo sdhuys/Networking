@@ -892,7 +892,7 @@ void zwp_callback(void *c)
 	struct tcp_context *cntx = conn->tcp_layer->context;
 	struct timer_manager *mngr = cntx->timer_mgr;
 
-	struct byte_snd_buffer *sb = &conn->snd_buffer;	
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
 	struct tcp_deferred_work d = {0};
 	pthread_mutex_lock(&conn->lock);
 
