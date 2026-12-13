@@ -199,8 +199,9 @@ Rates vary between runs when netem adds randomness; compare several runs.
 
 ## Disabled tests: open review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 32 and 33. Each describes the RFC behaviour and fails on current main for the reason the
-finding gives, so they're disabled (`DISABLED_` prefix).
+`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 32. Each describes the RFC behaviour and
+fails on current main for the reason the finding gives, so they're disabled (`DISABLED_`
+prefix).
 
 Run them once, without changing code, on the binary directly (`ctest` and `check` only list them
 as "Not Run (Disabled)"):
@@ -224,6 +225,7 @@ far:
 | 27 | `handshake_test.cpp` |
 | 28 | `handshake_test.cpp`, `cookie_test.cpp` |
 | 30 | `network_test.cpp` |
+| 33 | `send_window_test.cpp` |
 | 34 | `handshake_test.cpp`, `cookie_test.cpp` |
 | 50 | `dsack_test.cpp` |
 
@@ -289,6 +291,8 @@ tests/
                               lost SYN (RFC 5681, RFC 3465); loss recovery: SACK (RFC 6675),
                               NewReno (RFC 6582), go-back-N after an RTO
                dsack          D-SACK for duplicate segments (RFC 2883)
+               send_window    sending into the peer's window: silly window avoidance (RFC 1122
+                              4.2.3.4), the persist timer and zero-window probes, Nagle
                network        ARP retries and flushing, routing via a gateway, IPv4 options and
                               length, UDP checksums
                l3             ICMP echo, Ethernet demux, IPv4 input checks, strong host, loopback,

@@ -89,6 +89,7 @@ long th_send(th_stack *s, int fd, const void *data, size_t len); // loops until 
 long th_send_once(th_stack *s, int fd, const void *data, size_t len);
 long th_recv(th_stack *s, int fd, void *buf, size_t len);
 int th_end_send(th_stack *s, int fd);
+int th_set_nagle(th_stack *s, int fd, bool enabled);
 
 // UDP: open a socket bound to `port`, send a datagram, receive one (with its source)
 int th_udp_open(th_stack *s, uint16_t port);

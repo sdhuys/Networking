@@ -24,6 +24,7 @@ extern const struct socket_ops tcp_conn_ops;
 #define TCP_MAX_RTO_MS 60000
 #define TCP_MIN_RTO_MS 200 // less than RFC's 1sec, but better for fast links (following Linux)
 #define TCP_MAX_ZWP_MS 60000
+#define TCP_SWS_OVERRIDE_MS 200 // time out to override sender side sws holds
 
 #define TCP_SYN_TIMEOUTS_MAX 8	 // SYN / SYN-ACK: at least 3 minutes (RFC 9293, 3.8.3)
 #define TCP_DATA_TIMEOUTS_MAX 10 // data: at least 100 s (RFC 9293, 3.8.3)
@@ -112,11 +113,18 @@ struct tcp_ipv4_conn {
 	// TX queue flag
 	bool queued_for_snd;
 
-	// Zero window probe (instead of zero we use < MSS window)
-	struct timer *zwp_timer; // start timer as soon as peer advertises window < mss
-	bool is_wndw_probing;
+	// Persist timer (RFC 9293 3.8.6.1, RFC 1122 4.2.3.4). Runs while data waits, nothing is
+	// in flight and the peer's window lets nothing out: a zero window (it then sends probes)
+	// or one too small for the send rules (it then lets a small segment out, rule 4).
+	// Nothing in flight means no ACK will come to re-run the send decision by itself.
+	struct timer *zwp_timer;
+	bool is_wndw_probing; // the persist timer is armed
+	bool sws_override;    // it fired with the window open: send what fits (rule 4)
+	bool zwp_zero_wnd;    // armed for a zero window (probe, back off), not a small one
 	uint32_t zwp_interval;
 	uint8_t zwp_unanswered; // probes sent since the last ACK from the peer (snd buffer lock)
+
+	bool nagle; // Nagle's algorithm (RFC 9293 3.7.4); off by default, tcp_set_nagle
 
 	struct timer *time_wait_timer;
 
@@ -199,6 +207,7 @@ pkt_result tcp_send_packet(struct stack *stack, struct pkt *p);
 bool tcp_is_snd_queued(void *s);
 void tcp_set_snd_queued(void *s, bool v);
 void tcp_end_snd(void *sock);
+void tcp_conn_set_nagle(void *sock, bool enabled);
 void tcp_close_conn(struct stack *stack, void *sock);
 
 void abort_tcp_conn(struct tcp_ipv4_conn *conn);

@@ -79,6 +79,7 @@ struct byte_snd_buffer {
 	size_t used_bytes; // total bytes currently in buffer (unacked sent + unsent)
 
 	uint32_t snd_wnd;	  // peer's advertised window, scaled!!
+	uint32_t max_snd_wnd;	  // largest window the peer has offered (RFC 1122 4.2.3.4 SWS)
 	uint8_t snd_wscale;	  // peer's scale
 	uint32_t snd_wnd_upd_seq; // RFC 9293 snd.wl1
 	uint32_t snd_wnd_upd_ack; // RFC 9293 snd.wl2

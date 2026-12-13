@@ -271,9 +271,11 @@ class StackTest : public ::testing::Test
 			      uint16_t port,
 			      uint16_t peer_port,
 			      TcpOptions syn_opts = linux_syn_options(),
-			      uint32_t peer_iss = 1000)
+			      uint32_t peer_iss = 1000,
+			      uint16_t peer_window = 65535) // the peer's window field, SYN included
 	{
 		PeerConn c;
+		c.peer_window = peer_window;
 		c.stack_port = port;
 		c.peer_port = peer_port;
 		c.peer_iss = c.peer_nxt = peer_iss;

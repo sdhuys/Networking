@@ -44,6 +44,7 @@ struct socket_ops {
 	void (*close)(struct stack *stack, void *sock);
 	struct tcp_ipv4_conn *(*accept)(void *sock);
 	void (*end_snd)(void *sock);
+	void (*set_nagle)(void *sock, bool enabled); // TCP connections only
 };
 
 struct socket_manager {

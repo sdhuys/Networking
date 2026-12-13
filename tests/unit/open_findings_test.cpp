@@ -31,25 +31,3 @@ TEST_F(OpenFinding, DISABLED_F32_FinWait2TimesOut)
 	advance(10 * 60 * 1000, 1000);
 	EXPECT_FALSE(exists(c));
 }
-
-// Finding 33: a window smaller than one MSS still takes data (RFC 1122 4.2.3.4).
-TEST_F(OpenFinding, DISABLED_F33_DataFlowsIntoASmallWindow)
-{
-	PeerConn p = open_passive(l, 9000, 44200, [] {
-		TcpOptions o;
-		o.mss = 1460;
-		return o;
-	}());
-	p.peer_window = 500;
-	peer_send(p, ACK);
-	app_write(p, pattern(2000)); // more than the window
-	advance(6000);
-	// count distinct bytes: retransmissions of the same range don't count twice
-	uint32_t first = p.stack_iss + 1, end = first;
-	for (auto &s : drain_out())
-		if (!s.payload.empty() && seq_lt(end, s.seq + (uint32_t)s.payload.size())
-		    && seq_le(first, s.seq))
-			end = s.seq + (uint32_t)s.payload.size();
-	EXPECT_EQ(end - first, 500u)
-	    << "fill the 500-byte window (RFC 1122 4.2.3.4: usable window >= half the max)";
-}

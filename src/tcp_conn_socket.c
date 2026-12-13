@@ -45,7 +45,8 @@ const struct socket_ops tcp_conn_ops = {.is_snd_queued = tcp_is_snd_queued,
 					.send_pkt = tcp_send_packet,
 					.close = tcp_close_conn,
 					.accept = NULL,
-					.end_snd = tcp_end_snd};
+					.end_snd = tcp_end_snd,
+					.set_nagle = tcp_conn_set_nagle};
 
 static inline bool tcp_state_accepts_data(tcp_connection_state s)
 {
@@ -121,6 +122,7 @@ void tcp_init_snd_wnd(struct tcp_ipv4_conn *conn, struct tcp_segment *seg, uint3
 {
 	struct byte_snd_buffer *sb = &conn->snd_buffer;
 	sb->snd_wnd = tcp_seg_wnd_bytes(seg, sb->snd_wscale);
+	sb->max_snd_wnd = sb->snd_wnd;
 	sb->snd_wnd_upd_seq = ntohl(seg->header->seq_num);
 	sb->snd_wnd_upd_ack = snd_wnd_upd_ack;
 }
@@ -135,6 +137,8 @@ static void tcp_update_snd_wnd(struct tcp_ipv4_conn *conn, struct tcp_segment *s
 	if (tcp_seq_before(sb->snd_wnd_upd_seq, seq)
 	    || (sb->snd_wnd_upd_seq == seq && tcp_seq_before_eq(sb->snd_wnd_upd_ack, ack))) {
 		sb->snd_wnd = tcp_seg_wnd_bytes(seg, sb->snd_wscale);
+		if (sb->snd_wnd > sb->max_snd_wnd)
+			sb->max_snd_wnd = sb->snd_wnd;
 		sb->snd_wnd_upd_seq = seq;
 		sb->snd_wnd_upd_ack = ack;
 	}
@@ -257,7 +261,8 @@ static pkt_result tcp_process_ack(struct pkt *p,
 		if (valid_new_ack)
 			conn->rto_timeouts = 0;
 
-		bool window_update = conn->is_wndw_probing && sb->snd_wnd > prev_peer_wnd;
+		// a larger window may let waiting data out
+		bool window_grew = sb->snd_wnd > prev_peer_wnd;
 
 		switch (conn->state) {
 		case SYN_SENT:
@@ -495,9 +500,8 @@ static pkt_result tcp_process_ack(struct pkt *p,
 			pthread_cond_broadcast(&sb->cond);
 			// add socket to tx queue to send out potential new packets
 			out_d->notify_TX_snd = true;
-		} else if (conn->is_wndw_probing
-			   && window_update) { // don't stop window probing yet, sender might
-					       // suffer from silly-window syndrome
+		} else if (window_grew) {
+			// the send decision stops the persist timer once data goes out
 			out_d->notify_TX_snd = true;
 		}
 
@@ -852,7 +856,11 @@ struct tcp_ipv4_conn *create_init_tcp_connection(struct tcp_conn_id *id,
 	conn->lstnr = NULL;
 	conn->snd_buffer.snd_wscale = 0;
 	conn->snd_buffer.snd_wnd = 0;
+	conn->snd_buffer.max_snd_wnd = 0;
 	conn->queued_for_snd = false;
+	conn->sws_override = false;
+	conn->zwp_zero_wnd = false;
+	conn->nagle = false;
 
 	conn->q_node.nxt = Q_NODE_UNLINKED;
 
@@ -895,7 +903,20 @@ void zwp_callback(void *c)
 		return;
 	}
 
-	// live peer ACKs every probe even with zero window (process_tcp_segment resets the count)
+	// the window is open, but too small for send rules 1-3: send what fits (rule 4). The ACK
+	// for that data drives the next decision, so the timer isn't re-armed
+	uint32_t sent_unacked = sb->snd_nxt - sb->snd_una;
+	if (sb->snd_wnd > sent_unacked) {
+		conn->is_wndw_probing = false;
+		conn->sws_override = true;
+		d.notify_TX_snd = true;
+		pthread_mutex_unlock(&conn->lock);
+		tcp_execute_deffered_work(conn, &d);
+		return;
+	}
+
+	// zero window: probe it, so a lost window update can't leave both sides waiting.
+	// A live peer ACKs every probe even with zero window (process_tcp_segment resets the count)
 	if (conn->zwp_unanswered >= TCP_ZWP_UNANSWERED_MAX) {
 		d.abort = true;
 		pthread_mutex_unlock(&conn->lock);
@@ -924,8 +945,10 @@ void zwp_callback(void *c)
 	p->tcp_flags = TCP_ACK;
 	p->tcp_seq = probe_seq;
 
+	// one byte the peer already has (snd_una - 1): it's outside the window, so the peer drops
+	// it and answers with an ACK carrying its window
 	size_t data_offset = PKT_SIZE - 1;
-	p->data[data_offset] = 0; // dummy probe byte
+	p->data[data_offset] = 0;
 
 	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(p->tcp_options) + 1;
 	p->offset = PKT_SIZE - p->len;
@@ -1483,82 +1506,111 @@ struct pkt *tcp_try_get_pkt(void *s)
 
 	uint32_t tail_seq = buff->snd_una + (uint32_t)buff->used_bytes + buff->ctrl_count;
 	uint32_t bytes_ready = tail_seq - snd_seq;
-	printf("BYTES READY: %d \n", bytes_ready);
 	if (bytes_ready == 0) {
 		tcp_unlock_conn(conn);
 		return NULL;
 	}
-	uint32_t peer_wndw = 0;
-	uint32_t usable_wndw = conn->state == SYN_SENT ? 1 : usable_window(conn, &peer_wndw);
-	printf("WINDOW = %d \n", usable_wndw);
+
+	// usable: what the peer's window and cwnd both allow. wnd_room: the peer's window alone
+	bool in_flight = buff->snd_nxt != buff->snd_una;
+	uint32_t usable_wndw = 1; // SYN_SENT: just the SYN
+	uint32_t wnd_room = 1;
+	if (conn->state != SYN_SENT) {
+		uint32_t peer_wndw = 0;
+		usable_wndw = usable_window(conn, &peer_wndw);
+		uint32_t sent_unacked = buff->snd_nxt - buff->snd_una;
+		wnd_room = peer_wndw > sent_unacked ? peer_wndw - sent_unacked : 0;
+	}
 	if (usable_wndw == 0) {
-		if (peer_wndw == 0)
+		// with data in flight its ACKs (or the RTO) re-run this decision
+		if (!in_flight)
 			start_wndw_probing(conn);
 		tcp_unlock_conn(conn);
 		return NULL;
 	}
 
-	// in general we want to send MSS
-	uint32_t min_bytes_snd = conn->snd_mss;
-
-	// unless a SYN/FIN is coming up, then we just want to be able to send the amount of
-	// bytes it takes to reach the control seq
+	// a SYN/FIN coming up within less than an MSS: send up to and including it
 	if (buff->ctrl_count > 0 && tcp_seq_after_eq(buff->ctrl[0].seq, snd_seq)) {
 		uint32_t len_to_reach_ctrl = (buff->ctrl[0].seq - snd_seq) + 1;
 		if (usable_wndw >= len_to_reach_ctrl && conn->snd_mss > len_to_reach_ctrl) {
 			p = create_tcp_packet(conn, snd_seq, len_to_reach_ctrl);
-			if (conn->is_wndw_probing)
+			if (p && conn->is_wndw_probing)
 				stop_wndw_probing(conn);
 			tcp_unlock_conn(conn);
 			return p;
 		}
 	}
-	printf("MIN BYTES SEND: %d \n", min_bytes_snd);
 
-	if (bytes_ready < min_bytes_snd)
-		min_bytes_snd = bytes_ready;
-
-	if (usable_wndw < min_bytes_snd || min_bytes_snd < 1) {
-		// if peer's window is smaller than amount of bytes we want to send
-		// start probing ( => DON'T PROBE IF WE DON'T SEND BECAUSE PIPE TOO FULL)
-		if (peer_wndw < min_bytes_snd) {
-			printf("START PROBING DUE TO WINDOW = %d \n\n", peer_wndw);
+	// sender-side silly window avoidance: send when
+	uint32_t mss = conn->snd_mss;
+	uint32_t len;
+	if (bytes_ready >= mss && usable_wndw >= mss)
+		len = mss; // 1. a full segment fits
+	else if (bytes_ready <= usable_wndw)
+		len = bytes_ready; // 2. everything queued fits
+	else if (usable_wndw == wnd_room && wnd_room >= buff->max_snd_wnd / 2)
+		len =
+		    usable_wndw; // 3. half the largest window the peer ever offered (a peer with a
+				 //    small buffer); not when cwnd is the limit: ACKs will come
+	else if (conn->sws_override)
+		len = usable_wndw; // 4. the persist timer fired with the window open
+	else {
+		// wait: for ACKs if data is in flight, else for the persist timer (rule 4)
+		if (!in_flight)
 			start_wndw_probing(conn);
-		}
 		tcp_unlock_conn(conn);
 		return NULL;
 	}
 
-	printf("CREATING PKT SEQ: %u, LEN: %d \n", snd_seq, min_bytes_snd);
-	p = create_tcp_packet(conn, snd_seq, min_bytes_snd);
+	// Nagle (RFC 9293): while data is in flight, hold segments smaller than an MSS; its
+	// ACK re-runs this decision. The last data with our FIN went out through the branch above,
+	// which Nagle doesn't hold: holding it would only delay the close
+	if (conn->nagle && len < mss && in_flight) {
+		tcp_unlock_conn(conn);
+		return NULL;
+	}
 
-	if (conn->is_wndw_probing)
+	p = create_tcp_packet(conn, snd_seq, len);
+	if (p && conn->is_wndw_probing)
 		stop_wndw_probing(conn);
+	if (p)
+		conn->sws_override = false;
 	tcp_unlock_conn(conn);
 
 	return p;
 }
 
+// Arm the persist timer, unless it's already running: restarting it on every refused send
+// would let a peer that keeps sending small window updates postpone the rule 4 send forever.
+// A zero window starts at the RTO and backs off (it's probed); an open but small one waits
+// the SWS override timeout (it's then sent into)
 void start_wndw_probing(struct tcp_ipv4_conn *conn)
 {
-	if (conn->is_wndw_probing)
+	struct byte_snd_buffer *sb = &conn->snd_buffer;
+	assert(sb->snd_nxt == sb->snd_una); // armed only with nothing in flight
+	bool zero_wnd = sb->snd_wnd == 0;
+
+	// already armed: don't restart it, or a peer's small window updates will keep postponing override!
+	// only exception: armed for a zero window that has since opened a little
+	if (conn->is_wndw_probing && !(conn->zwp_zero_wnd && !zero_wnd))
 		return;
 
 	conn->is_wndw_probing = true;
-	conn->zwp_interval = conn->rto_interval;
+	conn->sws_override = false;
+	conn->zwp_zero_wnd = zero_wnd;
+	conn->zwp_interval = zero_wnd ? conn->rto_interval : TCP_SWS_OVERRIDE_MS;
 	if (conn->zwp_interval > TCP_MAX_ZWP_MS)
 		conn->zwp_interval = TCP_MAX_ZWP_MS;
-	printf("ZERO WINDOW TIMER STARTING AT %d MS", conn->zwp_interval);
 
 	tcp_arm_data_timer(conn, conn->zwp_timer, conn->zwp_interval);
 }
 
+// data went out: its ACK drives the next decision
 void stop_wndw_probing(struct tcp_ipv4_conn *conn)
 {
-	printf("STOP WINDOW PROBING!");
-	conn->is_wndw_probing = false;
 	struct timer_manager *timer_mgr =
-	    (struct timer_manager *)((struct tcp_context *)conn->tcp_layer->context)->timer_mgr;
+	    ((struct tcp_context *)conn->tcp_layer->context)->timer_mgr;
+	conn->is_wndw_probing = false;
 	cancel_timer(timer_mgr, conn->zwp_timer);
 }
 
@@ -1568,6 +1620,19 @@ pkt_result tcp_send_packet(struct stack *stack, struct pkt *p)
 
 	// edit rcv_next, start timers, etc?
 	return r;
+}
+
+// switching nagle off mid-connection could free small segments it was
+// holding => let the send path decide again
+void tcp_conn_set_nagle(void *sock, bool enabled)
+{
+	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
+	struct tcp_deferred_work d = {0};
+	pthread_mutex_lock(&conn->lock);
+	d.notify_TX_snd = conn->nagle && !enabled;
+	conn->nagle = enabled;
+	pthread_mutex_unlock(&conn->lock);
+	tcp_execute_deffered_work(conn, &d);
 }
 
 void tcp_end_snd(void *sock)

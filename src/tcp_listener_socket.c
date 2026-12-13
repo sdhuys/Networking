@@ -31,7 +31,8 @@ const struct socket_ops tcp_listener_ops = {.is_snd_queued = NULL,
 					    .send_pkt = NULL,
 					    .close = tcp_close_listener,
 					    .accept = tcp_lstnr_accept_conn,
-					    .end_snd = NULL};
+					    .end_snd = NULL,
+					    .set_nagle = NULL};
 
 pkt_result tcp_server_open_new_connection(struct tcp_ipv4_listener *lstnr,
 					  struct pkt *pkt,

@@ -223,3 +223,19 @@ int tcp_end_send(struct stack *stack, int sockfd)
 	h.ops->release(h.sock);
 	return 0;
 }
+
+int tcp_set_nagle(struct stack *stack, int sockfd, bool enabled)
+{
+	struct socket_handle h;
+	int r = get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h);
+	if (r < 0)
+		return r;
+
+	if (!h.ops->set_nagle) {
+		h.ops->release(h.sock);
+		return -2; // INVALID SOCKET TYPE
+	}
+	h.ops->set_nagle(h.sock, enabled);
+	h.ops->release(h.sock);
+	return 0;
+}

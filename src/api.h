@@ -2,6 +2,7 @@
 #include "address_types.h"
 #include "send_request.h"
 #include "socket_types.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,6 +28,7 @@ int tcp_connect(struct stack *stack,
 		uint16_t extern_port,
 		ipv4_address_t extern_addr);
 int tcp_end_send(struct stack *stack, int sockfd);
+int tcp_set_nagle(struct stack *stack, int sockfd, bool enabled);
 
 #ifdef __cplusplus
 }

@@ -358,6 +358,11 @@ int th_end_send(th_stack *s, int fd)
 	return tcp_end_send(s->stack, fd);
 }
 
+int th_set_nagle(th_stack *s, int fd, bool enabled)
+{
+	return tcp_set_nagle(s->stack, fd, enabled);
+}
+
 int th_close(th_stack *s, int fd)
 {
 	return close_socket(s->stack, fd);

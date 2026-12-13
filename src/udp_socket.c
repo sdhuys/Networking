@@ -29,7 +29,8 @@ const struct socket_ops udp_socket_ops = {.is_snd_queued = udp_is_snd_queued,
 					  .send_pkt = udp_send_pkt,
 					  .close = udp_close_sock,
 					  .accept = NULL,
-					  .end_snd = NULL};
+					  .end_snd = NULL,
+					  .set_nagle = NULL};
 
 struct udp_ipv4_socket *create_udp_socket(uint16_t port)
 {
