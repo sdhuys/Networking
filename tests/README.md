@@ -199,7 +199,7 @@ Rates vary between runs when netem adds randomness; compare several runs.
 
 ## Disabled tests: open review findings
 
-`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open: 32. Each describes the RFC behaviour and
+`tests/unit/open_findings_test.cpp` holds tests for review findings that are still open (none at the moment). Each describes the RFC behaviour and
 fails on current main for the reason the finding gives, so they're disabled (`DISABLED_`
 prefix).
 
@@ -208,7 +208,7 @@ as "Not Run (Disabled)"):
 
 ```sh
 ./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='Open*'
-./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F32*'   # one finding
+./build/unit_tests --gtest_also_run_disabled_tests --gtest_filter='*F16*'   # one finding (F + its number)
 ```
 
 When you fix a finding and its test passes, enable it for good: remove the `DISABLED_` prefix and
@@ -218,7 +218,7 @@ far:
 | Finding | Tests now in |
 |---|---|
 | 20, 21, 26 | `window_test.cpp` |
-| 22 | `close_test.cpp` |
+| 22, 32 | `close_test.cpp` |
 | 23 | `timestamps_test.cpp` |
 | 24 | `rtt_test.cpp` |
 | 25a, 25b, 25c, 25d, 52, 53, 54 | `congestion_test.cpp` |
@@ -282,7 +282,9 @@ tests/
                frames.hpp          UDP / ICMP / raw IPv4 frame helpers
                handshake      both opens, half-open limits, RSTs for closed ports and listeners
                cookie         SYN cookies: when they're sent, checked, and when they expire
-               data, close, robustness   TCP data transfer, closing, malformed input
+               data, close, robustness   TCP data transfer, closing (close() vs end_send:
+                              RST for unread data, the orphan FIN_WAIT_2 timeout),
+                              malformed input
                window         acceptability test, rate limit, zero window, window scaling,
                               SND.WL1/WL2
                timestamps     which TSval the stack echoes (RFC 7323)

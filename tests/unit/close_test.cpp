@@ -1,5 +1,5 @@
-// Connection teardown: active, passive and simultaneous close, TIME_WAIT, resets,
-// and closing a listener.
+// Connection teardown: active, passive and simultaneous close, TIME_WAIT, close() of a
+// connection nobody reads anymore, resets, and closing a listener.
 
 #include "stack_fixture.hpp"
 
@@ -20,6 +20,20 @@ class Close : public StackTest
 	{
 		int fd = c.fd;
 		return guarded("tcp_end_send", [this, fd] { return th_end_send(st, fd); });
+	}
+
+	int close_conn()
+	{
+		int fd = c.fd;
+		return guarded("close_socket", [this, fd] { return th_close(st, fd); });
+	}
+
+	// runs the TX worker and timers, and lets the peer see what the stack sent
+	void settle(uint64_t ms = 500)
+	{
+		advance(ms);
+		for (auto &s : drain_out())
+			peer_saw(c, s);
 	}
 
 	TcpSegment expect_fin()
@@ -217,6 +231,185 @@ TEST_F(Close, RetransmittedFinInTimeWaitIsAckedAgain)
 	advance(45000, 100);
 	EXPECT_TRUE(exists(c)) << "RFC 9293 3.10.7.4: a retransmitted FIN restarts the 2 MSL timer";
 	advance(20000, 100);
+	EXPECT_FALSE(exists(c));
+}
+
+// ------------------------------------------------------------------ close() (finding 32)
+// Unlike tcp_end_send, close() means nobody reads again. Data that is unread, or that
+// arrives later, is lost, and the peer learns that from a RST (RFC 1122 4.2.2.13). An orphan
+// in FIN_WAIT_2 waits for the peer's FIN only TCP_FIN_WAIT_2_MS, as nothing of ours is in
+// flight to time out; a half-closed connection waits as long as it takes.
+
+TEST_F(Close, CloseWithUnreadDataSendsRstNotFin)
+{
+	peer_send(c, ACK | PSH, pattern(300));
+	settle();
+	ASSERT_EQ(close_conn(), 0);
+	TcpSegment r = next_out("RST for data nobody will read");
+	EXPECT_EQ(r.flags, RST | ACK) << r.describe();
+	EXPECT_EQ(r.seq, c.stack_nxt) << "SND.NXT: what the peer expects next";
+	EXPECT_EQ(r.ack, c.peer_nxt);
+	EXPECT_EQ(r.payload.size(), 0u);
+	advance(3000);
+	expect_nothing_out("no FIN and no retransmissions after the RST");
+	EXPECT_FALSE(exists(c));
+}
+
+TEST_F(Close, CloseAfterReadingEverythingSendsFin)
+{
+	peer_send(c, ACK | PSH, pattern(300));
+	app_read(c, 300);
+	settle();
+	ASSERT_EQ(close_conn(), 0);
+	expect_fin();
+	EXPECT_EQ(info(c).state, TH_FIN_WAIT_1);
+}
+
+TEST_F(Close, CloseInCloseWaitWithUnreadDataSendsRst)
+{
+	peer_send(c, ACK | PSH, pattern(300));
+	peer_send(c, FIN | ACK);
+	settle();
+	ASSERT_EQ(info(c).state, TH_CLOSE_WAIT);
+	close_conn();
+	TcpSegment r = next_out("RST: the data before the peer's FIN was never read");
+	EXPECT_EQ(r.flags, RST | ACK) << r.describe();
+	EXPECT_EQ(r.ack, c.peer_nxt) << "acknowledges the peer's FIN";
+	EXPECT_FALSE(exists(c));
+}
+
+TEST_F(Close, CloseInCloseWaitAfterReadingSendsFin)
+{
+	peer_send(c, ACK | PSH, pattern(300));
+	peer_send(c, FIN | ACK);
+	app_read(c, 300);
+	settle();
+	close_conn();
+	expect_fin();
+	EXPECT_EQ(info(c).state, TH_LAST_ACK) << "the peer's FIN is no data: a normal close";
+}
+
+TEST_F(Close, DataAfterCloseInFinWait1GetsRst)
+{
+	close_conn();
+	TcpSegment fin = expect_fin();
+	TcpSegment d = seg_for(c, ACK | PSH);
+	d.ack = fin.seq; // our FIN not acknowledged yet: still FIN_WAIT_1
+	d.payload = pattern(100);
+	inject(d);
+	TcpSegment r = next_out("RST for data that arrived after close()");
+	EXPECT_EQ(r.flags, RST | ACK) << r.describe();
+	EXPECT_EQ(r.seq, fin.seq) << "the peer's ACK field: exactly what it expects next";
+	EXPECT_FALSE(exists(c));
+	advance(5000);
+	expect_nothing_out("the unacknowledged FIN isn't retransmitted after the RST");
+}
+
+TEST_F(Close, DataAfterCloseInFinWait2GetsRst)
+{
+	close_conn();
+	expect_fin();
+	peer_send(c, ACK);
+	ASSERT_EQ(info(c).state, TH_FIN_WAIT_2);
+	peer_send(c, ACK | PSH, pattern(100));
+	TcpSegment r = next_out("RST for data that arrived after close()");
+	EXPECT_EQ(r.flags, RST | ACK) << r.describe();
+	EXPECT_EQ(r.seq, c.stack_nxt);
+	EXPECT_FALSE(exists(c)) << "the window must not keep filling with data nobody reads";
+}
+
+TEST_F(Close, DuplicateDataAfterCloseIsAckedNotReset)
+{
+	peer_send(c, ACK | PSH, pattern(100));
+	app_read(c, 100);
+	settle();
+	close_conn();
+	expect_fin();
+	TcpSegment dup = seg_for(c, ACK | PSH);
+	dup.seq = c.peer_nxt - 100; // the peer resends what we already have
+	dup.payload = pattern(100);
+	inject(dup);
+	TcpSegment a = next_out("ACK of the duplicate");
+	EXPECT_FALSE(a.flags & RST) << "nothing was lost: " << a.describe();
+	EXPECT_EQ(a.ack, c.peer_nxt);
+	EXPECT_TRUE(exists(c));
+}
+
+TEST_F(Close, OldDataWithANewFinAfterCloseIsNotReset)
+{
+	peer_send(c, ACK | PSH, pattern(100));
+	app_read(c, 100);
+	settle();
+	close_conn();
+	expect_fin();
+	peer_send(c, ACK);
+	ASSERT_EQ(info(c).state, TH_FIN_WAIT_2);
+	TcpSegment again = seg_for(c, FIN | ACK | PSH);
+	again.seq = c.peer_nxt - 100; // data we have, sent again with the peer's FIN
+	again.payload = pattern(100);
+	inject(again);
+	c.peer_nxt += 1;
+	TcpSegment a = next_out("ACK of the peer's FIN");
+	EXPECT_EQ(a.flags, ACK) << "only the FIN is new: " << a.describe();
+	EXPECT_EQ(a.ack, c.peer_nxt);
+	EXPECT_EQ(info(c).state, TH_TIME_WAIT);
+}
+
+TEST_F(Close, OrphanInFinWait2TimesOut)
+{
+	close_conn();
+	expect_fin();
+	peer_send(c, ACK);
+	ASSERT_EQ(info(c).state, TH_FIN_WAIT_2);
+	advance(59000, 100);
+	EXPECT_TRUE(exists(c)) << "the peer has TCP_FIN_WAIT_2_MS (60 s) to send its FIN";
+	advance(2000, 100);
+	EXPECT_FALSE(exists(c)) << "the peer's FIN never came: the orphan must be gone";
+	expect_nothing_out("the timeout closes silently");
+	peer_send(c, FIN | ACK);
+	TcpSegment r = next_out("RST for a FIN to a connection that's gone");
+	EXPECT_TRUE(r.flags & RST) << r.describe();
+}
+
+TEST_F(Close, HalfClosedFinWait2DoesNotTimeOut)
+{
+	end_send();
+	expect_fin();
+	peer_send(c, ACK);
+	ASSERT_EQ(info(c).state, TH_FIN_WAIT_2);
+	advance(10 * 60 * 1000, 1000);
+	EXPECT_EQ(info(c).state, TH_FIN_WAIT_2) << "the app can still read: the peer may take its time";
+	peer_send(c, ACK | PSH, pattern(200));
+	EXPECT_EQ(app_read(c, 200), pattern(200));
+}
+
+TEST_F(Close, CloseInFinWait2StartsTheTimeout)
+{
+	end_send();
+	expect_fin();
+	peer_send(c, ACK);
+	advance(30000, 100);
+	close_conn();
+	expect_nothing_out("already shut down: no second FIN");
+	advance(59000, 100);
+	EXPECT_TRUE(exists(c)) << "the 60 s start at close(), not at FIN_WAIT_2";
+	advance(2000, 100);
+	EXPECT_FALSE(exists(c));
+}
+
+TEST_F(Close, PeerFinAfterCloseGoesToTimeWait)
+{
+	close_conn();
+	expect_fin();
+	peer_send(c, ACK);
+	advance(40000, 100);
+	peer_send(c, FIN | ACK);
+	TcpSegment a = next_out("ACK of the peer's FIN");
+	EXPECT_EQ(a.flags, ACK) << a.describe();
+	EXPECT_EQ(info(c).state, TH_TIME_WAIT);
+	advance(59000, 100);
+	EXPECT_TRUE(exists(c)) << "TIME_WAIT's 60 s replace what was left of the FIN_WAIT_2 timeout";
+	advance(2000, 100);
 	EXPECT_FALSE(exists(c));
 }
 

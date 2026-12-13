@@ -21,6 +21,7 @@ extern const struct socket_ops tcp_conn_ops;
 #define TCP_DEFAULT_BUFFER_SIZE 0x80000 // 512KB
 #define TCP_MAX_BUFFER_SIZE 0x80000	// useful when we implement dynamic buffer growth
 #define TCP_TIMEWAIT_MS 60000		// 1 min time_wait
+#define TCP_FIN_WAIT_2_MS 60000		// after close()
 #define TCP_MAX_RTO_MS 60000
 #define TCP_MIN_RTO_MS 200 // less than RFC's 1sec, but better for fast links (following Linux)
 #define TCP_MAX_ZWP_MS 60000
@@ -67,7 +68,8 @@ struct tcp_ipv4_conn {
 
 	atomic_uint ref_count;
 	tcp_connection_state state;
-	bool aborted; // RST sent or received
+	bool aborted;	  // RST sent or received
+	bool user_closed; // close() called: nobody reads again (data that arrives gets a RST)
 
 	uint32_t iss; // initial Send Sequence
 	uint32_t irs; // initial Receive Sequence
@@ -126,6 +128,8 @@ struct tcp_ipv4_conn {
 
 	bool nagle; // Nagle's algorithm (RFC 9293 3.7.4); off by default, tcp_set_nagle
 
+	// TIME_WAIT, and FIN_WAIT_2 after close(): a peer whose FIN never comes would otherwise
+	// keep an orphaned connection forever (nothing of ours is in flight to time out)
 	struct timer *time_wait_timer;
 
 	// doesn't include TIME_WAIT timer!!
@@ -139,9 +143,10 @@ struct tcp_ipv4_conn {
 struct tcp_deferred_work {
 	bool cancel_snd_timers; // RTO + zero-window probe
 	bool cancel_del_ack;
-	bool enter_time_wait; // move to the TIME_WAIT table, start the TIME_WAIT timer
-	bool leave_time_wait; // remove from the TIME_WAIT table, stop its timer
-	bool unhash;	      // remove from main conn_htable
+	bool enter_time_wait;	     // move to the TIME_WAIT table, start the TIME_WAIT timer
+	bool leave_time_wait;	     // remove from the TIME_WAIT table, stop its timer
+	bool start_fin_wait_2_timer; // orphaned in FIN_WAIT_2: start the timeout (time_wait_timer)
+	bool unhash;		     // remove from main conn_htable
 	bool abort;
 
 	struct pkt *pkt_snd_now;

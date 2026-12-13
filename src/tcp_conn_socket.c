@@ -75,6 +75,28 @@ void abort_tcp_conn(struct tcp_ipv4_conn *conn)
 	tcp_execute_deffered_work(conn, &d);
 }
 
+// Abort and tell the peer: a RST|ACK in p (NULL: abort without one), sent after unlocking.
+// seq: what the peer expects next from us, so it accepts the RST
+static void tcp_reset_conn_locked(struct tcp_ipv4_conn *conn,
+				  struct pkt *p,
+				  uint32_t seq,
+				  struct tcp_deferred_work *d)
+{
+	if (p) {
+		write_pkt_tcp_general_metadata(conn, p);
+		p->tcp_seq = seq;
+		p->tcp_flags = TCP_RST | TCP_ACK;
+		p->len = sizeof(struct tcp_header_no_options)
+			 + calc_tcp_options_len(p->tcp_options);
+		p->offset = PKT_SIZE - p->len;
+		d->pkt_snd_now = p;
+		retain_pkt(p); // d->pkt_snd_now's reference, released upon execution
+	}
+	conn->ack_pending = false;
+	tcp_flag_conn_aborted(conn);
+	tcp_set_state_locked(conn, CLOSED, d);
+}
+
 // Resends our SYN / SYN-ACK right away, without going through the RTO: no backoff,
 // no cwnd collapse, and it doesn't count as a timeout.
 static void tcp_resend_syn_deferred(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
@@ -702,6 +724,16 @@ pkt_result process_tcp_segment(struct pkt *p,
 				return ack_r;
 		}
 	}
+
+	// new data after close() can never be read: RST instead of ACK
+	// The RST takes its seq from the peer's ACK
+	if (conn->user_closed && tcp_state_accepts_data(conn->state) && seg->payload_len > 0
+	    && tcp_seq_after(seg_seq + seg->payload_len, rcv_next)) {
+		uint32_t rst_seq = (flags & TCP_ACK) ? seg_ack : conn->snd_buffer.snd_nxt;
+		tcp_reset_conn_locked(conn, p, rst_seq, out_d);
+		return TCP_DATA_AFTER_CLOSE_RST;
+	}
+
 	// data handling: trimming is done by rcv_buffer_write_tcp_segment
 	if (tcp_state_accepts_data(conn->state) && seg->payload_len > 0) {
 		rcv_buffer_write_tcp_segment(&conn->rcv_buffer, seg, &immediate_ack);
@@ -842,6 +874,7 @@ struct tcp_ipv4_conn *create_init_tcp_connection(struct tcp_conn_id *id,
 	conn->rcv_buffer.rcv_wscale = tcp_calc_wndw_scale(TCP_DEFAULT_BUFFER_SIZE);
 
 	conn->is_wndw_probing = false;
+	conn->user_closed = false;
 	conn->rto_interval = TCP_INIT_RTO_MS;
 	conn->rto_timeouts = 0;
 	conn->srtt8 = 0;
@@ -1024,7 +1057,11 @@ void time_wait_callback(void *c)
 	struct timer_manager *mgr = cntx->timer_mgr;
 	struct tcp_deferred_work d = {0};
 	pthread_mutex_lock(&conn->lock);
-	bool current = timer_should_execute(mgr, conn->time_wait_timer) && conn->state == TIME_WAIT;
+	// TIME_WAIT is over, or an orphan's peer never sent its FIN: CLOSED, without a RST (a
+	// segment that arrives later gets one from tcp.c, as there's no connection)
+	// (armed in FIN_WAIT_2 only after close())
+	bool current = timer_should_execute(mgr, conn->time_wait_timer)
+		       && (conn->state == TIME_WAIT || conn->state == FIN_WAIT_2);
 	if (current)
 		tcp_set_state_locked(conn, CLOSED, &d);
 	pthread_mutex_unlock(&conn->lock);
@@ -1202,6 +1239,9 @@ void tcp_set_state_locked(struct tcp_ipv4_conn *conn,
 	if (state == FIN_WAIT_2) {
 		d->cancel_snd_timers = true;
 		conn->is_wndw_probing = false;
+		// orphaned: only the peer's FIN ends FIN_WAIT_2, so don't wait for it forever
+		if (conn->user_closed)
+			d->start_fin_wait_2_timer = true;
 	}
 
 	// TIME_WAIT / CLOSED: no more data either way
@@ -1257,6 +1297,9 @@ void tcp_execute_deffered_work(struct tcp_ipv4_conn *conn, const struct tcp_defe
 		remove_from_tcp_conn_hashtable(smgr->tcp_ipv4_conn_htable, conn);
 		start_timer(tmgr, conn->time_wait_timer, TCP_TIMEWAIT_MS);
 	}
+
+	if (d->start_fin_wait_2_timer)
+		start_timer(tmgr, conn->time_wait_timer, TCP_FIN_WAIT_2_MS);
 
 	if (d->leave_time_wait) {
 		remove_from_tcp_conn_hashtable(smgr->tcp_ipv4_conn_time_wait_htable, conn);
@@ -1633,42 +1676,65 @@ void tcp_conn_set_nagle(void *sock, bool enabled)
 	tcp_execute_deffered_work(conn, &d);
 }
 
-void tcp_end_snd(void *sock)
+// queues our FIN, once, in the states that send one
+static void tcp_end_snd_locked(struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 {
-	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
 	struct byte_snd_buffer *buff = &conn->snd_buffer;
-
-	pthread_mutex_lock(&conn->lock);
-	if (buff->shutdown) {
-		pthread_mutex_unlock(&conn->lock);
+	if (buff->shutdown)
 		return;
-	}
-
-	struct tcp_deferred_work d = {0};
 
 	// change state before sending out FIN
 	// avoids ACK of our FIN coming in at stale state
-	if (conn->state == ESTABLISHED) {
-		tcp_set_state_locked(conn, FIN_WAIT_1, &d);
-	} else if (conn->state == CLOSE_WAIT) {
-		tcp_set_state_locked(conn, LAST_ACK, &d);
-	} else {
-		pthread_mutex_unlock(&conn->lock);
+	if (conn->state == ESTABLISHED)
+		tcp_set_state_locked(conn, FIN_WAIT_1, d);
+	else if (conn->state == CLOSE_WAIT)
+		tcp_set_state_locked(conn, LAST_ACK, d);
+	else
 		return; // not in a state that sends a FIN
-	}
 
 	buff->shutdown = true;
 	pthread_cond_broadcast(&buff->cond); // writers blocked on a full buffer: no more writing
 	sndbuf_insert_ghost_byte(buff, TCP_FIN);
-	d.notify_TX_snd = true;
+	d->notify_TX_snd = true;
+}
+
+void tcp_end_snd(void *sock)
+{
+	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
+	struct tcp_deferred_work d = {0};
+	pthread_mutex_lock(&conn->lock);
+	tcp_end_snd_locked(conn, &d);
 	pthread_mutex_unlock(&conn->lock);
 	tcp_execute_deffered_work(conn, &d);
 }
 
+// close(): unlike tcp_end_snd, nobody reads again. Unread data is lost, so the peer gets a
+// RST instead of a FIN, new data that arrives later gets one too in process_tcp_segment.
+//  Otherwise it's a normal close, and an orphan left in FIN_WAIT_2 times out
 void tcp_close_conn(struct stack *stack, void *sock)
 {
-	// tcp_end_snd checks the state itself, under the lock
-	tcp_end_snd(sock);
+	(void)stack;
+	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
+	struct tcp_deferred_work d = {0};
+	struct pkt *p = NULL;
+
+	pthread_mutex_lock(&conn->lock);
+	conn->user_closed = true;
+	if (conn->rcv_buffer.contiguous_bytes > 0 && tcp_conn_alive(conn)
+	    && conn->state != TIME_WAIT) {
+		p = allocate_pkt();
+		tcp_reset_conn_locked(conn, p, conn->snd_buffer.snd_nxt, &d);
+	} else {
+		tcp_end_snd_locked(conn, &d);
+		// shut down earlier and already in FIN_WAIT_2: the timeout starts now
+		if (conn->state == FIN_WAIT_2)
+			d.start_fin_wait_2_timer = true;
+	}
+	pthread_mutex_unlock(&conn->lock);
+
+	if (p)
+		release_pkt(p); // allocation ref; the RST, if any, holds its own
+	tcp_execute_deffered_work(conn, &d);
 }
 
 ssize_t tcp_write_to_snd_buff(struct stack *stack, void *sock, struct send_request *req)
