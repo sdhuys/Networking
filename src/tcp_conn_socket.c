@@ -1590,8 +1590,8 @@ void start_wndw_probing(struct tcp_ipv4_conn *conn)
 	assert(sb->snd_nxt == sb->snd_una); // armed only with nothing in flight
 	bool zero_wnd = sb->snd_wnd == 0;
 
-	// already armed: don't restart it, or a peer's small window updates will keep postponing override!
-	// only exception: armed for a zero window that has since opened a little
+	// already armed: don't restart it, or a peer's small window updates will keep postponing
+	// override! only exception: armed for a zero window that has since opened a little
 	if (conn->is_wndw_probing && !(conn->zwp_zero_wnd && !zero_wnd))
 		return;
 
