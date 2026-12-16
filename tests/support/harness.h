@@ -105,6 +105,9 @@ long th_udp_sendto(
     th_stack *s, int fd, const void *data, size_t len, const char *dst_ip, uint16_t dst_port);
 long th_udp_recvfrom(
     th_stack *s, int fd, void *buf, size_t len, uint8_t src_ip[4], uint16_t *src_port);
+// a ping socket with echo identifier `id`; send and receive on it with th_udp_sendto (the
+// port is ignored) and th_udp_recvfrom (the port is the identifier)
+int th_ping_open(th_stack *s, uint16_t id);
 int th_close(th_stack *s, int fd);
 
 // ---- inspection ----

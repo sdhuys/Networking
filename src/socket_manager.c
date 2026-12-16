@@ -1,4 +1,5 @@
 #include "socket_manager.h"
+#include "icmp_socket.h"
 #include "send_request.h"
 #include "stack.h"
 #include "tcp_conn_socket.h"
@@ -129,6 +130,21 @@ int create_socket_handle(struct stack *stack,
 			return -3; // PORT ALREADY IN USE
 		}
 		break;
+
+	case SOCK_ICMP: {
+		// a ping socket is a UDP socket object whose port is its echo identifier
+		struct udp_ipv4_socket *ping = create_udp_socket(local_port);
+		if (!ping)
+			return -2; // ALLOCATION FAILURE
+		retain_udp_socket(ping);
+		out->sock = ping;
+		out->ops = &icmp_socket_ops;
+		if (!add_to_udp_hashtable(socket_manager->icmp_ipv4_sckt_htable, ping)) {
+			release_udp_socket(ping);
+			return -3; // IDENTIFIER ALREADY IN USE
+		}
+		break;
+	}
 	}
 	return 0;
 }

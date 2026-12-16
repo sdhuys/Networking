@@ -89,6 +89,8 @@ const char *pkt_result_name(pkt_result r)
 		return "ICMP_CHECKSUM_ERROR";
 	case ICMP_TYPE_NOT_SUPPORTED:
 		return "ICMP_TYPE_NOT_SUPPORTED";
+	case ICMP_ECHO_REPLY_NO_SOCKET:
+		return "ICMP_ECHO_REPLY_NO_SOCKET";
 	case UDP_HEADER_MALFORMED:
 		return "UDP_HEADER_MALFORMED";
 	case UDP_CHECKSUM_ERROR:

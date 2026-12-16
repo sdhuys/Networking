@@ -411,6 +411,11 @@ long th_udp_recvfrom(
 	return receive_from(s->stack, fd, buf, len, src_ip, src_port);
 }
 
+int th_ping_open(th_stack *s, uint16_t id)
+{
+	return open_listener(s->stack, SOCK_ICMP, id);
+}
+
 int th_end_send(th_stack *s, int fd)
 {
 	return tcp_end_send(s->stack, fd);

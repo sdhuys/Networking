@@ -52,7 +52,8 @@ struct socket_manager {
 	struct tcp_ipv4_conn_htable *tcp_ipv4_conn_htable;
 	struct tcp_ipv4_conn_htable *tcp_ipv4_conn_time_wait_htable;
 	struct udp_ipv4_sckt_htable *udp_ipv4_sckt_htable;
-	struct socket_h_q *send_down_sock_q; // app writes, stack reads
+	struct udp_ipv4_sckt_htable *icmp_ipv4_sckt_htable; // ping sockets, by echo identifier
+	struct socket_h_q *send_down_sock_q;		    // app writes, stack reads
 	struct sockfd_manager *sockfd_manager;
 };
 

@@ -250,6 +250,100 @@ TEST_F(L3, PortCanBeBoundAgainAfterClose)
 	th_close(st, again);
 }
 
+// ------------------------------------------------------------------ ping sockets
+
+// an echo request as an app hands it to a ping socket: ICMP header, then the payload
+static std::vector<uint8_t> echo_msg(uint16_t seq, const std::vector<uint8_t> &data)
+{
+	std::vector<uint8_t> m(8, 0);
+	m[0] = 8;
+	m[4] = 0xAB; // identifier: the stack writes the socket's own
+	m[5] = 0xCD;
+	m[6] = (uint8_t)(seq >> 8);
+	m[7] = (uint8_t)seq;
+	m.insert(m.end(), data.begin(), data.end());
+	return m;
+}
+
+TEST_F(L3, PingSocketSendsEchoRequestsWithItsIdentifier)
+{
+	int p = th_ping_open(st, 0x4242);
+	ASSERT_GE(p, 0);
+	auto m = echo_msg(9, pattern(20, 3));
+	ASSERT_EQ(th_udp_sendto(st, p, m.data(), m.size(), PEER_IP, 0), (long)m.size());
+	auto out = icmp_out();
+	ASSERT_EQ(out.size(), 1u);
+	const auto &f = out[0];
+	Ip dst = ip(PEER_IP);
+	EXPECT_TRUE(std::equal(dst.begin(), dst.end(), f.begin() + 30)) << "to the given address";
+	EXPECT_EQ(f[34], 8) << "echo request";
+	EXPECT_EQ(be16(f, 38), 0x4242) << "identifier: the socket's";
+	EXPECT_EQ(be16(f, 40), 9) << "sequence number: the app's";
+	EXPECT_EQ(sum16(&f[34], f.size() - 34), 0xFFFFu) << "ICMP checksum";
+	EXPECT_EQ(std::vector<uint8_t>(f.begin() + 42, f.end()), pattern(20, 3));
+	th_close(st, p);
+}
+
+TEST_F(L3, PingSocketGetsOnlyRepliesWithItsIdentifier)
+{
+	int p = th_ping_open(st, 0x4242);
+	ASSERT_GE(p, 0);
+	inject_frame(build_icmp_echo(
+	    peer_mac, stack_mac, ip(PEER_IP), ip(STACK_IP), 0, 0x9999, 1, {1})); // someone else's
+	inject_frame(build_icmp_echo(
+	    peer_mac, stack_mac, ip(PEER_IP), ip(STACK_IP), 0, 0x4242, 5, {7, 8}));
+	auto buf = std::make_shared<std::vector<uint8_t>>(256);
+	auto src = std::make_shared<std::array<uint8_t, 4>>();
+	auto id = std::make_shared<uint16_t>(0);
+	auto r = call_with_timeout<long>(
+	    [this, p, buf, src, id] {
+		    return th_udp_recvfrom(st, p, buf->data(), buf->size(), src->data(), id.get());
+	    },
+	    2000);
+	ASSERT_TRUE(r.has_value());
+	ASSERT_EQ(*r, 10) << "header and payload";
+	buf->resize(10);
+	EXPECT_EQ((*buf)[0], 0) << "echo reply";
+	EXPECT_EQ(be16(*buf, 6), 5) << "the reply with our identifier, not the one before it";
+	EXPECT_EQ(std::vector<uint8_t>(buf->begin() + 8, buf->end()), (std::vector<uint8_t>{7, 8}));
+	EXPECT_EQ(Ip(*src), ip(PEER_IP));
+	EXPECT_EQ(*id, 0x4242);
+	EXPECT_TRUE(icmp_out().empty()) << "replies aren't answered";
+	th_close(st, p);
+}
+
+TEST_F(L3, PingToOurOwnAddressIsAnsweredThroughLoopback)
+{
+	int p = th_ping_open(st, 7);
+	ASSERT_GE(p, 0);
+	auto m = echo_msg(1, {5, 6});
+	ASSERT_EQ(th_udp_sendto(st, p, m.data(), m.size(), STACK_IP, 0), (long)m.size());
+	EXPECT_TRUE(take_raw_frames().empty()) << "our own address is routed to loopback";
+	// the request, then the reply the stack sent back through loopback while handling it
+	EXPECT_EQ(th_drain_ingress(st), 2u);
+	auto reply = udp_read(p, 2000);
+	ASSERT_TRUE(reply.has_value());
+	ASSERT_EQ(reply->size(), 10u);
+	EXPECT_EQ((*reply)[0], 0) << "echo reply";
+	EXPECT_EQ(be16(*reply, 4), 7) << "identifier";
+	th_close(st, p);
+}
+
+TEST_F(L3, PingSocketSendsOnlyEchoRequests)
+{
+	int p = th_ping_open(st, 8);
+	ASSERT_GE(p, 0);
+	EXPECT_LT(th_ping_open(st, 8), 0) << "an identifier can't be used twice";
+	auto m = echo_msg(1, {});
+	m[0] = 13; // timestamp request
+	EXPECT_LT(th_udp_sendto(st, p, m.data(), m.size(), PEER_IP, 0), 0);
+	std::vector<uint8_t> half = {8, 0, 0, 0};
+	EXPECT_LT(th_udp_sendto(st, p, half.data(), half.size(), PEER_IP, 0), 0)
+	    << "shorter than an ICMP header";
+	EXPECT_TRUE(icmp_out().empty());
+	th_close(st, p);
+}
+
 // ------------------------------------------------------------------ loopback
 
 TEST_F(L3, UdpToLoopbackStaysOffTheWire)

@@ -4,6 +4,9 @@
 #include "layer_router.h"
 #include "nw_layer.h"
 #include "pkt.h"
+#include "socket_manager.h"
+#include "udp_hashtable.h"
+#include "udp_socket.h"
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +16,23 @@ pkt_result send_icmp_down(struct nw_layer *self, struct pkt *packet)
 	packet->offset -= sizeof(struct ipv4_header);
 	packet->len += sizeof(struct ipv4_header);
 	return self->downs[0]->send_down(self->downs[0], packet);
+}
+
+// An echo reply goes to the ping socket whose identifier it carries, header and all.
+static pkt_result deliver_echo_reply(struct nw_layer *self, struct pkt *packet)
+{
+	struct icmp_context *ctx = self->context;
+	const unsigned char *msg = packet->data + packet->offset;
+	uint16_t id = (uint16_t)(msg[4] << 8 | msg[5]);
+	struct udp_ipv4_socket *sock = query_udp_hashtable(
+	    ctx->sock_manager->icmp_ipv4_sckt_htable, id, packet->dest_ip);
+	if (!sock)
+		return ICMP_ECHO_REPLY_NO_SOCKET;
+
+	packet->src_port = id; // what receive_from reports as the port
+	pkt_result r = write_up_to_rcv_buffer(sock, packet);
+	release_udp_socket(sock);
+	return r == UDP_WRITTEN_TO_RCV_BUFF ? ICMP_ECHO_REPLY_RCVD : r;
 }
 
 pkt_result receive_icmp_up(struct nw_layer *self, struct pkt *packet)
@@ -31,7 +51,7 @@ pkt_result receive_icmp_up(struct nw_layer *self, struct pkt *packet)
 
 	switch (header->type) {
 	case ECHO_REPLY:
-		return ICMP_ECHO_REPLY_RCVD;
+		return deliver_echo_reply(self, packet);
 	case ECHO_REQUEST:
 		echo_request_to_reply(packet, header);
 		return send_icmp_down(self, packet);

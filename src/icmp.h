@@ -9,8 +9,10 @@
 
 struct pkt;
 struct nw_layer;
+struct socket_manager;
 
 struct icmp_context {
+	struct socket_manager *sock_manager; // for the ping sockets
 };
 
 struct icmp_header {

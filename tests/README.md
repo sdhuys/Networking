@@ -348,7 +348,7 @@ tests/
                network        ARP retries and flushing, routing via a gateway, IPv4 options and
                               length, UDP checksums
                l3             ICMP echo, Ethernet demux, IPv4 input checks, strong host, loopback,
-                              UDP sockets, ARP pending queue and unsolicited replies
+                              UDP and ping sockets, ARP pending queue and unsolicited replies
                structures     heap, queue, packet pool and ring, socket fds, checksums, routing
                               table
                timer          the timer manager and timer_should_execute() on their own

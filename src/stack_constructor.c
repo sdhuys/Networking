@@ -28,6 +28,7 @@
 
 #define TCP_LISTNR_HTBL_SIZE 1024
 #define UDP_SCKT_HTBL_SIZE 1024
+#define ICMP_SCKT_HTBL_SIZE 16
 
 #define TCP_EST_CONN_HTBL_SIZE 4096
 #define TCP_WAIT_CONN_HTBLE_SIZE 2048
@@ -141,6 +142,7 @@ struct stack *construct_stack(struct nw_interface *interfaces,
 	pthread_cond_init(&socket_manager->send_down_sock_q->cond, NULL);
 	pthread_mutex_init(&socket_manager->send_down_sock_q->lock, NULL);
 	socket_manager->udp_ipv4_sckt_htable = create_udp_ipv4_sckt_htable(UDP_SCKT_HTBL_SIZE);
+	socket_manager->icmp_ipv4_sckt_htable = create_udp_ipv4_sckt_htable(ICMP_SCKT_HTBL_SIZE);
 	socket_manager->tcp_ipv4_listener_htable = create_tcp_ipv4_listener_htable(
 	    TCP_LISTNR_HTBL_SIZE);
 	socket_manager->tcp_ipv4_conn_htable = create_tcp_ipv4_conn_htable(TCP_EST_CONN_HTBL_SIZE);
@@ -148,6 +150,10 @@ struct stack *construct_stack(struct nw_interface *interfaces,
 	    TCP_WAIT_CONN_HTBLE_SIZE);
 	socket_manager->sockfd_manager = malloc(sizeof(struct sockfd_manager));
 	sockfd_manager_init(socket_manager->sockfd_manager);
+
+	struct icmp_context *icmp_context = malloc(sizeof(struct icmp_context));
+	icmp_context->sock_manager = socket_manager;
+	icmp->context = icmp_context;
 
 	udp->name = UDP_NAME;
 	udp->send_down = &send_udp_down;

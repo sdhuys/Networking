@@ -62,6 +62,7 @@ set(STACK_SOURCES
   src/hash.c
   src/heap.c
   src/icmp.c
+  src/icmp_socket.c
   src/ipv4.c
   src/layer_router.c
   src/log.c
@@ -107,6 +108,18 @@ add_executable(file_transfer examples/file_transfer/main.c examples/file_transfe
 target_compile_options(file_transfer PRIVATE -Wall -Wextra -rdynamic)
 target_link_libraries(file_transfer PRIVATE stack)
 stack_log_level(file_transfer INFO)
+
+# udp_echo: a UDP echo server on tap0, port 9001 (needs root)
+add_executable(udp_echo examples/udp_echo/main.c)
+target_compile_options(udp_echo PRIVATE -Wall -Wextra)
+target_link_libraries(udp_echo PRIVATE stack)
+stack_log_level(udp_echo INFO)
+
+# ping: pings an address from the stack through a ping socket (needs root)
+add_executable(ping examples/ping/main.c)
+target_compile_options(ping PRIVATE -Wall -Wextra)
+target_link_libraries(ping PRIVATE stack)
+stack_log_level(ping INFO)
 
 # ---- Tests ----
 # unit_tests:   one stack, no threads, fake clock; the test plays the remote peer

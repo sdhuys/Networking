@@ -49,6 +49,16 @@ struct stack *stack_create(const struct stack_config *cfg);
 int stack_start(struct stack *stack);
 
 // ---- Sockets ----
+//
+// open_listener opens a socket of the given type on local_port:
+//	SOCK_TCP   listens: accept_connection takes the connections
+//	SOCK_UDP   gets the datagrams sent to the port: receive_from, and send_down to reply
+//	SOCK_ICMP  a ping socket, with local_port as its echo identifier. send_down sends an
+//	           echo request to req->dest_ip: req->data is the whole ICMP message, an 8-byte
+//	           header (type 8, code 0, checksum, identifier, sequence number) followed by the
+//	           payload. The stack fills in the checksum and the identifier. receive_from
+//	           returns the echo replies that carry the identifier, header included, and the
+//	           sender's address; the port it reports is the identifier.
 
 int open_listener(struct stack *stack, socket_type type, uint16_t local_port);
 int receive(struct stack *stack, int sockfd, unsigned char *buff, size_t len);
