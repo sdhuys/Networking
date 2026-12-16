@@ -9,7 +9,7 @@
 #include "heap.h"
 #include "nw_interface.h"
 #include "queue.h"
-#include "random.h"
+#include "fault_inject.h"
 #include "routing_table.h"
 #include "sockfd_manager.h"
 
@@ -234,7 +234,7 @@ TEST(FakeDrops, SeedPicksTheDrops)
 		fake_set_drop_seed(seed);
 		std::vector<bool> v;
 		for (int i = 0; i < n; i++)
-			v.push_back(chance(0));
+			v.push_back(fault_drop_tx());
 		return v;
 	};
 	fake_set_drop_percent(3);

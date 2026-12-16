@@ -8,11 +8,20 @@ Three levels, from fast and exact to slow and realistic:
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
 | `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 12 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
-Nothing in `src/` was changed for the tests. They link two replacements instead:
-`tests/fakes/fake_time.c` (a clock the unit tests move by hand) and
-`tests/fakes/fake_random.c` (the 5% send-side drop in `send_tcp_down` becomes 0% unless a test or
-`STACK_DROP_PCT` asks for it; see "Choosing the stack's drops" below). The main `networking`
-binary still links the real `time_now.c` and `random.c`.
+The tests build the stack from `src/` and link two replacements:
+`tests/fakes/fake_time.c` (a clock the unit tests move by hand) and `tests/fakes/fake_random.c`
+(the drop-rate control described below). The main `networking` binary links the real
+`time_now.c` and has no deliberate drop.
+
+### Where losses come from
+
+Each suite loses packets in its own way; only `interop_peer` drops inside the stack.
+
+| Suite | Losses | Set by |
+|---|---|---|
+| `unit_tests` | The test plays the peer, so it loses a segment by simply not delivering it. The stack's own send path never drops. | each test |
+| `system_tests` | The simulated link between the two stacks (`tests/system/link.hpp`) drops, duplicates, delays and reorders frames, in both directions. The stacks' send paths never drop. | each test's link impairments |
+| `interop` | `interop_peer` is the only build that defines `STACK_FAULT_INJECTION`, which compiles a send-side drop into `send_tcp_down` (stack → Linux). `netem` on `tap0` drops Linux → stack. | `STACK_DROP_PCT` and `STACK_DROP_SEED` (see "Choosing the stack's drops"), and the scenario's `netem` settings |
 
 ## Building and running
 
@@ -154,8 +163,9 @@ A seed fixes which *sends* are dropped (the 30th, the 61st, ...), not which segm
 scenarios the stack's pure ACKs for Linux's data interleave with its data segments depending on
 timing, so a repeat comes close to the original run but isn't always identical.
 
-Unit tests set the same controls directly with `fake_set_drop_percent` and `fake_set_drop_seed`
-(`tests/fakes/fake_env.h`); `fake_set_drop_seed(0)` goes back to the default seed.
+`fake_set_drop_percent` and `fake_set_drop_seed` (`tests/fakes/fake_env.h`) set the same controls
+from C; `fake_set_drop_seed(0)` goes back to the default seed. `interop_peer` calls them through
+`fake_drop_from_env()`, and the `FakeDrops` unit test uses them to check the generator itself.
 
 #### What Linux's TCP did
 

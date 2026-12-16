@@ -1,12 +1,12 @@
-// Test replacement for src/random.c. chance() is only used by send_tcp_down to drop
-// outgoing segments on purpose. Tests and the interop peer control the drop rate here
-// (default 0) instead of the hard-coded 5%, so losses happen where the test puts them.
+// Fault injection (fault_inject.h). send_tcp_down calls fault_drop_tx() only when compiled with
+// STACK_FAULT_INJECTION, which only interop_peer is, to drop outgoing segments on purpose. The
+// drop rate is set here (default 0), from STACK_DROP_PCT or a test, so losses happen on purpose.
 // The drops come from a seeded xorshift: the same seed and the same sequence of sends drop
 // the same segments. With one fixed seed every run repeats one loss pattern, so benchmarks
 // should run over several seeds (STACK_DROP_SEED).
 
 #include "fake_env.h"
-#include "random.h"
+#include "fault_inject.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,9 +73,8 @@ static uint32_t next_random(void)
 	return n;
 }
 
-bool chance(uint8_t prob)
+bool fault_drop_tx(void)
 {
-	(void)prob; // the stack's own rate is ignored
 	uint8_t p = atomic_load(&drop_percent);
 	if (p == 0)
 		return false;

@@ -30,8 +30,9 @@ endif()
 
 # ---- Source files ----
 # Stack source files shared by the main executable and the tests.
-# time_now.c and random.c are not in this list: the tests link replacements for them
-# (a controllable clock and drop rate), see tests/fakes.
+# time_now.c is not in this list: the unit tests link a controllable clock instead, see
+# tests/fakes. The test targets also link tests/fakes/fake_random.c, the drop-rate control
+# for the STACK_FAULT_INJECTION build (interop_peer).
 set(STACK_SOURCES
   src/api.c  
   src/app.c
@@ -75,7 +76,6 @@ set(STACK_SOURCES
 
 set(LIB_SOURCES
   ${STACK_SOURCES}
-  src/random.c
   src/time_now.c
 )
 
@@ -138,6 +138,9 @@ if(BUILD_TESTING)
   target_include_directories(interop_peer PRIVATE ${TEST_INCLUDE_DIRS})
   target_compile_options(interop_peer PRIVATE -Wall -Wextra)
   target_link_libraries(interop_peer PRIVATE pthread)
+
+  # deliberate TCP send drops (send_tcp_down), interop runs only; no other build has them
+  target_compile_definitions(interop_peer PRIVATE STACK_FAULT_INJECTION)
 
   # builds both suites and runs every test in its own process, so a hang or crash in
   # one test can't take the others with it: cmake --build build --target check

@@ -7,7 +7,9 @@
 #include "pkt.h"
 #include "pkt_result.h"
 #include "queue.h"
-#include "random.h"
+#ifdef STACK_FAULT_INJECTION
+#include "fault_inject.h"
+#endif
 #include "routing_table.h"
 #include "socket_manager.h"
 #include "syn_cookie.h"
@@ -25,11 +27,12 @@
 
 pkt_result send_tcp_down(struct nw_layer *self, struct pkt *packet)
 {
-	uint8_t packet_loss_chance = 5;
-	if (chance(packet_loss_chance)) {
+#ifdef STACK_FAULT_INJECTION
+	if (fault_drop_tx()) {
 		printf("DROP seq=%u\n", packet->tcp_seq);
 		return SENT;
 	}
+#endif
 
 	struct tcp_header_no_options *header = (struct tcp_header_no_options *)(packet->data
 										+ packet->offset);
