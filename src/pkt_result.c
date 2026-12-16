@@ -1,0 +1,180 @@
+#include "pkt_result.h"
+#include "log.h"
+#include <stdbool.h>
+
+const char *pkt_result_name(pkt_result r)
+{
+	switch (r) {
+	case SENT:
+		return "SENT";
+	case ARP_REPLY_SENT:
+		return "ARP_REPLY_SENT";
+	case SYN_COOKIE_SENT:
+		return "SYN_COOKIE_SENT";
+	case TCP_IMMEDIATE_ACK_SNT:
+		return "TCP_IMMEDIATE_ACK_SNT";
+	case TCP_SEG_OUT_WNDW_RNG_ACK_SNT:
+		return "TCP_SEG_OUT_WNDW_RNG_ACK_SNT";
+	case TCP_CHALLENGE_ACK_SUPPRESSED:
+		return "TCP_CHALLENGE_ACK_SUPPRESSED";
+	case INC_RST_CHALL_ACK_SENT:
+		return "INC_RST_CHALL_ACK_SENT";
+	case TCP_ACK_OUT_OF_SYNC:
+		return "TCP_ACK_OUT_OF_SYNC";
+	case TCP_ACK_PROCESSED:
+		return "TCP_ACK_PROCESSED";
+	case TCP_SYN_ACK_ACCEPTED:
+		return "TCP_SYN_ACK_ACCEPTED";
+	case ARP_TABLE_UPDATED_Q_FLUSHED:
+		return "ARP_TABLE_UPDATED_Q_FLUSHED";
+	case PACKET_QUEUED_AWAITING_ARP:
+		return "PACKET_QUEUED_AWAITING_ARP";
+	case UDP_WRITTEN_TO_RCV_BUFF:
+		return "UDP_WRITTEN_TO_RCV_BUFF";
+	case SYN_COOKIE_CONN_CREATED:
+		return "SYN_COOKIE_CONN_CREATED";
+	case CONN_CREATED_SYN_ACK_TO_SND_BUFFER:
+		return "CONN_CREATED_SYN_ACK_TO_SND_BUFFER";
+	case RCOV_SYN_ACK_TO_SND_BUFFER:
+		return "RCOV_SYN_ACK_TO_SND_BUFFER";
+	case TCP_SIMULTANEOUS_OPEN:
+		return "TCP_SIMULTANEOUS_OPEN";
+	case INC_RST_CONN_DEAD:
+		return "INC_RST_CONN_DEAD";
+	case TCP_SEG_PROCESSED:
+		return "TCP_SEG_PROCESSED";
+	case ICMP_ECHO_REPLY_RCVD:
+		return "ICMP_ECHO_REPLY_RCVD";
+	case WRITE_ERROR:
+		return "WRITE_ERROR";
+	case ETH_HEADER_MALFORMED:
+		return "ETH_HEADER_MALFORMED";
+	case FRAME_TARGET_NOT_RELEVANT:
+		return "FRAME_TARGET_NOT_RELEVANT";
+	case ETHERTYPE_NOT_SUPPORTED:
+		return "ETHERTYPE_NOT_SUPPORTED";
+	case ARP_MALFORMED:
+		return "ARP_MALFORMED";
+	case ARP_HW_TYPE_NOT_SUPPORTED:
+		return "ARP_HW_TYPE_NOT_SUPPORTED";
+	case ARP_PRTCL_TYPE_NOT_SUPPORTED:
+		return "ARP_PRTCL_TYPE_NOT_SUPPORTED";
+	case ARP_RQST_TARGET_NOT_RELEVANT:
+		return "ARP_RQST_TARGET_NOT_RELEVANT";
+	case ARP_REPLY_NOT_RQSTD:
+		return "ARP_REPLY_NOT_RQSTD";
+	case ARP_UNKNOWN_OPERATION:
+		return "ARP_UNKNOWN_OPERATION";
+	case ARP_TABLE_FULL:
+		return "ARP_TABLE_FULL";
+	case ARP_TABLE_NODE_PKT_Q_FULL:
+		return "ARP_TABLE_NODE_PKT_Q_FULL";
+	case IP_HEADER_MALFORMED:
+		return "IP_HEADER_MALFORMED";
+	case IP_VERSION_MISMATCH:
+		return "IP_VERSION_MISMATCH";
+	case IP_FRAGMENTATION_NOT_SUPPORTED:
+		return "IP_FRAGMENTATION_NOT_SUPPORTED";
+	case IP_CHECKSUM_ERROR:
+		return "IP_CHECKSUM_ERROR";
+	case IP_DEST_NOT_RELEVANT:
+		return "IP_DEST_NOT_RELEVANT";
+	case IP_HDR_TRANSPORT_PROT_NOT_SUPPORTED:
+		return "IP_HDR_TRANSPORT_PROT_NOT_SUPPORTED";
+	case IP_NO_ROUTE_FOUND:
+		return "IP_NO_ROUTE_FOUND";
+	case ICMP_HEADER_MALFORMED:
+		return "ICMP_HEADER_MALFORMED";
+	case ICMP_CHECKSUM_ERROR:
+		return "ICMP_CHECKSUM_ERROR";
+	case ICMP_TYPE_NOT_SUPPORTED:
+		return "ICMP_TYPE_NOT_SUPPORTED";
+	case UDP_HEADER_MALFORMED:
+		return "UDP_HEADER_MALFORMED";
+	case UDP_CHECKSUM_ERROR:
+		return "UDP_CHECKSUM_ERROR";
+	case UDP_PORT_NO_LISTENER:
+		return "UDP_PORT_NO_LISTENER";
+	case UDP_SOCKET_CLOSED:
+		return "UDP_SOCKET_CLOSED";
+	case TCP_HEADER_MALFORMED:
+		return "TCP_HEADER_MALFORMED";
+	case TCP_BOGUS_FLAGS:
+		return "TCP_BOGUS_FLAGS";
+	case TCP_CHECKSUM_ERROR:
+		return "TCP_CHECKSUM_ERROR";
+	case TCP_OPTIONS_MALFORMED:
+		return "TCP_OPTIONS_MALFORMED";
+	case TCP_SEG_DUPLICATE:
+		return "TCP_SEG_DUPLICATE";
+	case TCP_SEG_OUT_OF_WNDW_RANGE:
+		return "TCP_SEG_OUT_OF_WNDW_RANGE";
+	case TCP_NO_CONNECTION:
+		return "TCP_NO_CONNECTION";
+	case TCP_CONN_CREATION_ERROR:
+		return "TCP_CONN_CREATION_ERROR";
+	case TCP_SYN_COOKIE_EXPIRED:
+		return "TCP_SYN_COOKIE_EXPIRED";
+	case TCP_SYN_COOKIE_INVALID:
+		return "TCP_SYN_COOKIE_INVALID";
+	case SYN_COOKIE_UNROUTABLE:
+		return "SYN_COOKIE_UNROUTABLE";
+	case SYN_COOKIE_OUT_OF_MEMORY:
+		return "SYN_COOKIE_OUT_OF_MEMORY";
+	case COOKIE_CANNOT_ENCODE_MSS:
+		return "COOKIE_CANNOT_ENCODE_MSS";
+	case SYN_CHALL_ACK_SENT:
+		return "SYN_CHALL_ACK_SENT";
+	case INVALID_RST_DROPPED:
+		return "INVALID_RST_DROPPED";
+	case TCP_TIME_WAIT_DROPPED:
+		return "TCP_TIME_WAIT_DROPPED";
+	case TCP_CONN_HTABLE_ADD_FAILED:
+		return "TCP_CONN_HTABLE_ADD_FAILED";
+	case TCP_LSTNR_READY_Q_FULL:
+		return "TCP_LSTNR_READY_Q_FULL";
+	case TCP_LSTNR_READY_Q_FULL_ABORT_CONN:
+		return "TCP_LSTNR_READY_Q_FULL_ABORT_CONN";
+	case TCP_LSTNR_SEG_DROPPED:
+		return "TCP_LSTNR_SEG_DROPPED";
+	case TCP_SYN_SENT_BAD_ACK_RST_SENT:
+		return "TCP_SYN_SENT_BAD_ACK_RST_SENT";
+	case TCP_CONN_REFUSED:
+		return "TCP_CONN_REFUSED";
+	case TCP_SYN_SENT_SEG_DROPPED:
+		return "TCP_SYN_SENT_SEG_DROPPED";
+	case TCP_DATA_AFTER_CLOSE_RST:
+		return "TCP_DATA_AFTER_CLOSE_RST";
+	case RING_BUFFER_FULL:
+		return "RING_BUFFER_FULL";
+	case LAYER_NAME_NOT_FOUND:
+		return "LAYER_NAME_NOT_FOUND";
+	case NOT_IMPLEMENTED_YET:
+		return "NOT_IMPLEMENTED_YET";
+	}
+	return "UNKNOWN_RESULT"; // no default: -Wswitch flags a new code missing here
+}
+
+// failures that say the stack itself ran short, rather than something about the packet
+static bool is_local_failure(pkt_result r)
+{
+	switch (r) {
+	case ARP_TABLE_FULL:
+	case SYN_COOKIE_OUT_OF_MEMORY:
+	case TCP_CONN_CREATION_ERROR:
+	case TCP_CONN_HTABLE_ADD_FAILED:
+		return true;
+	default:
+		return false;
+	}
+}
+
+void log_pkt_result(const char *tag, pkt_result r)
+{
+	if (r >= 0)
+		return;
+	if (is_local_failure(r))
+		LOG_WARN(tag, "%s (%d)", pkt_result_name(r), r);
+	else
+		LOG_DEBUG(tag, "%s (%d)", pkt_result_name(r), r);
+}

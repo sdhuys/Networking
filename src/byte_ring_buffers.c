@@ -347,7 +347,6 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 {
 	if (!b || !seg || seg->payload_len == 0)
 		return 0;
-	printf("\n WRITING TO RCV BUFFER!!!!! \n\n");
 	uint32_t seg_seq = ntohl(seg->header->seq_num);
 	uint32_t data_seq = seg_seq + ((seg->header->flags & TCP_SYN) ? 1 : 0);
 	uint32_t rcv_nxt = b->rcv_nxt;
@@ -576,7 +575,6 @@ ssize_t blocking_read_from_rcv_buff(struct byte_reassembly_rcv_buffer *b,
 {
 	if (!b || !buffer || len == 0)
 		return -1;
-	printf("       START BLOCKING READ \n");
 	struct tcp_ipv4_conn *conn = CONTAINER_OF(b, struct tcp_ipv4_conn, rcv_buffer);
 
 	// wait for data, the peer's FIN, or a reset. All three are in the condition, so

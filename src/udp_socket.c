@@ -63,7 +63,6 @@ void destroy_udp_socket(struct udp_ipv4_socket *socket)
 	destroy_pkt_ring_buffer(socket->rcv_buffer);
 	destroy_pkt_ring_buffer(socket->snd_buffer);
 	free(socket);
-	printf("UDP SOCK DESTROYED \n");
 }
 
 void retain_udp_socket(struct udp_ipv4_socket *socket)
@@ -151,7 +150,6 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 
 	struct pkt_ring_buffer *buffer = socket->snd_buffer;
 
-	printf("UDP SOCKET ALLOCATING \n");
 	struct pkt *packet = allocate_pkt(); // caller ownership
 	if (packet == NULL)
 		return -3; // PKT POOL EXHAUSTED
@@ -197,7 +195,6 @@ ssize_t udp_read_rcv_buffer(void *s, size_t len, unsigned char *buff)
 	struct pkt *pkt = read_pkt_buffer_blocking(rcv_buffer);
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
-	printf("APP SOCKET RELEASING \n");
 	release_pkt(pkt);
 	return copy_len;
 }
@@ -212,7 +209,6 @@ int udp_read_rcv_buffer_from(
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
 	memcpy(addr_out, pkt->src_ip, IPV4_ADDR_LEN);
 	memcpy(port_out, &pkt->src_port, sizeof(uint16_t));
-	printf("APP SOCKET RELEASING \n");
 	release_pkt(pkt);
 	return copy_len;
 }

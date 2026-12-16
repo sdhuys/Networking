@@ -1,9 +1,11 @@
 #include "buffer_pool.h"
 #include "container_of.h"
+#include "log.h"
 #include "pkt.h"
 #include "tcp_options.h"
 #include <assert.h>
 #include <stdalign.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +16,26 @@ static int top_free_index;
 static pthread_mutex_t pool_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_not_empty = PTHREAD_COND_INITIALIZER;
 static struct tcp_options tcp_opts[PKT_BUFF_POOL_SIZE];
+// A dry spell starts when an allocation finds the pool empty and ends once a quarter of the
+// pool is free again. One warning at each end, with the misses counted in between, instead of
+// one per failed allocation: a pool hovering at empty would otherwise warn on every packet.
+// All under pool_mutex.
+#define POOL_RECOVERED_FREE (PKT_BUFF_POOL_SIZE / 4)
+static bool pool_dry;
+static unsigned long dry_failed; // allocate_pkt() calls that returned NULL
+static unsigned long dry_waits;	 // allocate_pkt_wait() calls that had to wait
+
+// caller holds pool_mutex; returns true if this miss starts a dry spell
+static bool note_pool_empty(void)
+{
+	bool first = !pool_dry;
+	if (first) {
+		pool_dry = true;
+		dry_failed = 0;
+		dry_waits = 0;
+	}
+	return first;
+}
 
 void init_buffer_pool()
 {
@@ -27,6 +49,7 @@ void init_buffer_pool()
 		pkt_pool[i].pool_index = i;
 	}
 	top_free_index = PKT_BUFF_POOL_SIZE - 1;
+	pool_dry = false;
 
 	pthread_mutex_unlock(&pool_mutex);
 }
@@ -43,6 +66,13 @@ static void init_allocated_pkt(struct pkt *p)
 struct pkt *allocate_pkt_wait()
 {
 	pthread_mutex_lock(&pool_mutex);
+	if (top_free_index < 0) {
+		if (note_pool_empty())
+			LOG_WARN("pool",
+				 "all %d packet buffers in use, interface reader waiting",
+				 PKT_BUFF_POOL_SIZE);
+		dry_waits++;
+	}
 	while (top_free_index < 0)
 		pthread_cond_wait(&pool_not_empty, &pool_mutex);
 	struct pkt *p = free_pkt_stack[top_free_index--];
@@ -57,7 +87,13 @@ struct pkt *allocate_pkt()
 	pthread_mutex_lock(&pool_mutex);
 
 	if (top_free_index < 0) {
+		bool first = note_pool_empty();
+		dry_failed++;
 		pthread_mutex_unlock(&pool_mutex);
+		if (first)
+			LOG_WARN("pool",
+				 "all %d packet buffers in use, allocations failing",
+				 PKT_BUFF_POOL_SIZE);
 		return NULL;
 	}
 	struct pkt *p = free_pkt_stack[top_free_index--];
@@ -72,22 +108,32 @@ void release_pkt(struct pkt *pkt)
 	unsigned int old = atomic_fetch_sub(&pkt->ref_count, 1);
 	assert(old > 0);
 
-	printf("Released PACKET %d id, %d ref count \n", pkt->pool_index, old - 1);
-
 	if (old == 1) {
-		printf("=> RETURN TO POOL");
+		bool recovered = false;
+		unsigned long failed = 0, waits = 0;
 		pthread_mutex_lock(&pool_mutex);
 		free_pkt_stack[++top_free_index] = pkt;
+		if (pool_dry && top_free_index + 1 >= POOL_RECOVERED_FREE) {
+			pool_dry = false;
+			recovered = true;
+			failed = dry_failed;
+			waits = dry_waits;
+		}
 		pthread_cond_signal(&pool_not_empty);
 		pthread_mutex_unlock(&pool_mutex);
+		if (recovered)
+			LOG_WARN(
+			    "pool",
+			    "recovered (%d free): %lu allocations failed, reader waited %lu times",
+			    POOL_RECOVERED_FREE,
+			    failed,
+			    waits);
 	}
-	printf("\n\n");
 }
 
 void retain_pkt(struct pkt *pkt)
 {
-	unsigned int old = atomic_fetch_add(&pkt->ref_count, 1);
-	printf("Retained PACKET %d id, %d ref count \n", pkt->pool_index, old + 1);
+	atomic_fetch_add(&pkt->ref_count, 1);
 }
 
 void q_release_pkt(struct queue_node *n)

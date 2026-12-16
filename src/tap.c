@@ -1,6 +1,8 @@
+#include "log.h"
 #include "nw_interface.h"
 #include "stack_constructor.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -48,24 +50,24 @@ int tap_setup(char *name,
 
 	int tap_fd;
 	if ((tap_fd = get_tap(if_name, IFF_TAP | IFF_NO_PI)) < 0) {
-		perror("Getting TAP interace");
+		LOG_ERR("tap", "could not get TAP device %s", if_name);
 		return -1;
 	}
 
 	if (activate_tap(if_name) < 0) {
-		perror("Activating TAP interface");
+		LOG_ERR("tap", "could not bring %s up", if_name);
 		close(tap_fd);
 		return -1;
 	}
 
 	if (disable_ipv6(if_name) < 0) {
-		perror("Disabling IPv6");
+		LOG_ERR("tap", "could not disable IPv6 on %s", if_name);
 		close(tap_fd);
 		return -1;
 	}
 
 	if (config_tap(if_name, tap_ip, mask, mtu) < 0) {
-		perror("Setting IPv4 address");
+		LOG_ERR("tap", "could not configure IPv4 on %s", if_name);
 		close(tap_fd);
 		return -1;
 	}
@@ -81,12 +83,12 @@ int disable_ipv6(char *ifname)
 
 	int fd = open(path, O_WRONLY);
 	if (fd < 0) {
-		perror("open disable_ipv6");
+		LOG_ERR("tap", "open disable_ipv6: %s", strerror(errno));
 		return -1;
 	}
 
 	if (write(fd, "1", 1) != 1) {
-		perror("write disable_ipv6");
+		LOG_ERR("tap", "write disable_ipv6: %s", strerror(errno));
 		close(fd);
 		return -1;
 	}
@@ -107,7 +109,7 @@ int config_tap(char *name, const ipv4_address_t address, const ipv4_address_t ne
 	struct ifreq ifr;
 	struct sockaddr_in *addr;
 	if ((sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
-		perror("socket");
+		LOG_ERR("tap", "socket: %s", strerror(errno));
 		return -1;
 	}
 
@@ -119,21 +121,21 @@ int config_tap(char *name, const ipv4_address_t address, const ipv4_address_t ne
 
 	memcpy(&addr->sin_addr, address, IPV4_ADDR_LEN);
 	if (ioctl(sock, SIOCSIFADDR, &ifr) < 0) {
-		perror("ioctl SIOCSIFADDR");
+		LOG_ERR("tap", "ioctl SIOCSIFADDR: %s", strerror(errno));
 		close(sock);
 		return -1;
 	}
 
 	memcpy(&addr->sin_addr, netmask, IPV4_ADDR_LEN);
 	if (ioctl(sock, SIOCSIFNETMASK, &ifr) < 0) {
-		perror("ioctl SIOCSIFNETMASK");
+		LOG_ERR("tap", "ioctl SIOCSIFNETMASK: %s", strerror(errno));
 		close(sock);
 		return -1;
 	}
 
 	ifr.ifr_mtu = mtu;
 	if (ioctl(sock, SIOCSIFMTU, &ifr) < 0) {
-		perror("SIOCSIFMTU");
+		LOG_ERR("tap", "ioctl SIOCSIFMTU: %s", strerror(errno));
 		close(sock);
 		return -1;
 	}
@@ -147,7 +149,7 @@ int activate_tap(char *name)
 	int sock;
 	struct ifreq ifr;
 	if ((sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
-		perror("socket");
+		LOG_ERR("tap", "socket: %s", strerror(errno));
 		return -1;
 	}
 
@@ -156,7 +158,7 @@ int activate_tap(char *name)
 
 	ifr.ifr_flags |= (IFF_UP | IFF_RUNNING);
 	if (ioctl(sock, SIOCSIFFLAGS, &ifr) < 0) {
-		perror("ioctl SIOCSIFFLAGS");
+		LOG_ERR("tap", "ioctl SIOCSIFFLAGS: %s", strerror(errno));
 		close(sock);
 		return -1;
 	}
@@ -171,7 +173,10 @@ int get_tap(char *name, int flags)
 	int fd, error;
 
 	if ((fd = open("/dev/net/tun", O_RDWR)) < 0) {
-		perror("open /dev/net/tun");
+		LOG_ERR("tap",
+			"open /dev/net/tun: %s%s",
+			strerror(errno),
+			errno == EACCES || errno == EPERM ? " (run as root)" : "");
 		return fd;
 	}
 	memset(&ifr, 0, sizeof(ifr));
@@ -182,7 +187,10 @@ int get_tap(char *name, int flags)
 		strncpy(ifr.ifr_name, name, IFNAMSIZ);
 
 	if ((error = ioctl(fd, TUNSETIFF, &ifr)) < 0) {
-		perror("ioctl TUNSETIFF");
+		LOG_ERR("tap",
+			"ioctl TUNSETIFF: %s%s",
+			strerror(errno),
+			errno == EPERM ? " (run as root)" : "");
 		close(fd);
 		return error;
 	}
@@ -212,7 +220,7 @@ int get_tap(char *name, int flags)
 	// do
 	fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
 	if (fd < 0) {
-		perror("socket PF_SYSTEM");
+		LOG_ERR("tap", "socket PF_SYSTEM: %s", strerror(errno));
 		return fd;
 	}
 
@@ -220,7 +228,7 @@ int get_tap(char *name, int flags)
 	strncpy(ctl_info.ctl_name, UTUN_CONTROL_NAME, sizeof(ctl_info.ctl_name));
 
 	if (ioctl(fd, CTLIOCGINFO, &ctl_info) < 0) {
-		perror("ioctl CTLIOCGINFO");
+		LOG_ERR("tap", "ioctl CTLIOCGINFO: %s", strerror(errno));
 		close(fd);
 		return -1;
 	}
@@ -234,11 +242,9 @@ int get_tap(char *name, int flags)
 
 	if (connect(fd, (struct sockaddr *)&sc, sizeof(sc)) < 0) {
 		if (errno == EPERM || errno == EACCES) {
-			fprintf(stderr,
-				"Error: Creating utun interface requires root privileges.\n");
-			fprintf(stderr, "Please run with: sudo ./build/networking.elf\n");
+			LOG_ERR("tap", "creating a utun interface needs root: run with sudo");
 		}
-		perror("connect utun");
+		LOG_ERR("tap", "connect utun: %s", strerror(errno));
 		close(fd);
 		return -1;
 	}
@@ -246,7 +252,7 @@ int get_tap(char *name, int flags)
 	// Get the interface name that was assigned
 	socklen_t len = IFNAMSIZ;
 	if (getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, name, &len) < 0) {
-		perror("getsockopt UTUN_OPT_IFNAME");
+		LOG_WARN("tap", "getsockopt UTUN_OPT_IFNAME: %s", strerror(errno));
 		// Continue anyway, the interface should still work
 		strncpy(name, "utun0", IFNAMSIZ);
 	}

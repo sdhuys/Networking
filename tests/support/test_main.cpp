@@ -1,7 +1,8 @@
 // gtest main for the stack tests.
-// The stack prints a lot to stdout. To keep the test report readable, the report goes to
-// stderr and the stack's stdout goes to a file: $STACK_LOG if set, otherwise /dev/null.
+// The tests build the stack at LOG_LVL_DEBUG. To keep the test report readable, the stack's
+// log goes to a file: $STACK_LOG if set, otherwise nowhere. The report goes to stderr.
 
+#include "log.h"
 #include <gtest/gtest.h>
 
 #include <cstdio>
@@ -76,9 +77,12 @@ int main(int argc, char **argv)
 		return RUN_ALL_TESTS();
 
 	const char *log = std::getenv("STACK_LOG");
-	if (!std::freopen(log ? log : "/dev/null", "w", stdout))
-		std::perror("redirecting stdout");
-	setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
+	FILE *log_file = nullptr;
+	if (log && !(log_file = std::fopen(log, "w")))
+		std::perror(log);
+	if (log_file)
+		setvbuf(log_file, nullptr, _IOFBF, 1 << 16);
+	stack_log_set_output(log_file);
 
 	testing::TestEventListeners &l = testing::UnitTest::GetInstance()->listeners();
 	delete l.Release(l.default_result_printer());

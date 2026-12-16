@@ -1,11 +1,11 @@
 #include "buffer_pool.h"
+#include "log.h"
 #include "pkt.h"
 #include "pkt_result.h"
 #include "pkt_ring_buffer.h"
 #include "socket_manager.h"
 #include "stack.h"
 #include <pthread.h>
-#include <stdio.h>
 
 void *stack_transmission_loop(void *arg)
 {
@@ -28,7 +28,7 @@ void *stack_transmission_loop(void *arg)
 			while ((p = h.ops->try_get_pkt(h.sock)) != NULL) {
 				res = h.ops->send_pkt(stack, p);
 				release_pkt(p);
-				printf("WORKER RESULT: %d \n", res);
+				log_pkt_result("tx", res);
 			}
 			release_socket(h);
 		}

@@ -3,6 +3,7 @@
 #include "container_of.h"
 #include "ethernet.h"
 #include "ipv4.h"
+#include "log.h"
 #include "nw_layer.h"
 #include "pkt.h"
 #include "routing_table.h"
@@ -47,6 +48,38 @@ const struct socket_ops tcp_conn_ops = {.is_snd_queued = tcp_is_snd_queued,
 					.accept = NULL,
 					.end_snd = tcp_end_snd,
 					.set_nagle = tcp_conn_set_nagle};
+
+// "local:port > remote:port", for log lines
+#define CONN_FMT IPV4_FMT ":%u > " IPV4_FMT ":%u"
+#define CONN_ARGS(c)                                                                               \
+	IPV4_ARGS((c)->local_addr), (c)->local_port, IPV4_ARGS((c)->extern_addr), (c)->extern_port
+
+static const char *tcp_state_name(tcp_connection_state s)
+{
+	switch (s) {
+	case CLOSED:
+		return "CLOSED";
+	case SYN_SENT:
+		return "SYN_SENT";
+	case SYN_RECEIVED:
+		return "SYN_RECEIVED";
+	case ESTABLISHED:
+		return "ESTABLISHED";
+	case CLOSE_WAIT:
+		return "CLOSE_WAIT";
+	case FIN_WAIT_1:
+		return "FIN_WAIT_1";
+	case FIN_WAIT_2:
+		return "FIN_WAIT_2";
+	case CLOSING:
+		return "CLOSING";
+	case LAST_ACK:
+		return "LAST_ACK";
+	case TIME_WAIT:
+		return "TIME_WAIT";
+	}
+	return "?";
+}
 
 static inline bool tcp_state_accepts_data(tcp_connection_state s)
 {
@@ -949,6 +982,10 @@ void zwp_callback(void *c)
 	// zero window: probe it, so a lost window update can't leave both sides waiting.
 	// A live peer ACKs every probe even with zero window (process_tcp_segment resets the count)
 	if (conn->zwp_unanswered >= TCP_ZWP_UNANSWERED_MAX) {
+		LOG_WARN("tcp",
+			 CONN_FMT " %d zero window probes unanswered, aborting",
+			 CONN_ARGS(conn),
+			 TCP_ZWP_UNANSWERED_MAX);
 		d.abort = true;
 		pthread_mutex_unlock(&conn->lock);
 		tcp_execute_deffered_work(conn, &d);
@@ -1014,6 +1051,10 @@ void rto_callback(void *c)
 	if (!conn->is_wndw_probing) {
 		uint8_t limit = handshake ? TCP_SYN_TIMEOUTS_MAX : TCP_DATA_TIMEOUTS_MAX;
 		if (++conn->rto_timeouts >= limit) {
+			LOG_WARN("tcp",
+				 CONN_FMT " no ACK after %u retransmission timeouts, aborting",
+				 CONN_ARGS(conn),
+				 (unsigned)limit);
 			d.abort = true; // peer gone: give up (RFC 9293, 3.8.3)
 			pthread_mutex_unlock(&conn->lock);
 			tcp_execute_deffered_work(conn, &d);
@@ -1148,7 +1189,6 @@ void delayed_ack_callback(void *c)
 // create ack reply and notify deferred work to immediate send out
 void tcp_create_ack_reply(struct pkt *p, struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 {
-	printf("Fast reply pure ACK! \n \n");
 	write_pkt_tcp_general_metadata(conn, p);
 	p->tcp_flags = TCP_ACK;
 
@@ -1228,6 +1268,12 @@ void tcp_set_state_locked(struct tcp_ipv4_conn *conn,
 {
 	tcp_connection_state old = conn->state;
 	conn->state = state;
+	if (old != state)
+		LOG_DEBUG("tcp",
+			  CONN_FMT " %s -> %s",
+			  CONN_ARGS(conn),
+			  tcp_state_name(old),
+			  tcp_state_name(state));
 
 	// passively opened connection stops being half-open as soon as it leaves
 	// SYN_RECEIVED, either: handshake done, RST, or SYN-ACK retries exhausted
@@ -1255,8 +1301,12 @@ void tcp_set_state_locked(struct tcp_ipv4_conn *conn,
 	if (state == ESTABLISHED) {
 		struct tcp_ipv4_listener *l = conn->lstnr;
 		if (l) {
-			if (!push_q(l->ready_q, &conn->q_node))
+			if (!push_q(l->ready_q, &conn->q_node)) {
+				LOG_WARN("tcp",
+					 CONN_FMT " accept queue full, aborting",
+					 CONN_ARGS(conn));
 				d->abort = true;
+			}
 		} else {
 			pthread_cond_broadcast(&conn->estblshd_cond); // wake tcp_connect()
 		}
@@ -1398,8 +1448,6 @@ void destroy_tcp_conn(struct tcp_ipv4_conn *conn)
 	       && conn->time_wait_timer->node.index == NODE_NOT_IN_HEAP
 	       && conn->data_timers_cancelled);
 
-	printf("\n\nDESTROYING CONNECTION!! \n\n");
-
 	destroy_byte_rcv_buffer(&conn->rcv_buffer);
 	destroy_byte_snd_buffer(&conn->snd_buffer);
 	free(conn->del_ack_timer);
@@ -1418,7 +1466,6 @@ void destroy_tcp_conn(struct tcp_ipv4_conn *conn)
 // caller must hold conn lock
 struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq_len)
 {
-	// printf("\nCREATING PACKET\n");
 	struct pkt *p = allocate_pkt();
 	if (!p)
 		return NULL;
@@ -1507,7 +1554,6 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 
 struct pkt *tcp_try_get_pkt(void *s)
 {
-	// printf("TRY GET PACKET!!!! \n");
 	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)s;
 	tcp_lock_conn(conn);
 	if (!tcp_conn_alive(conn)) {
@@ -1766,12 +1812,10 @@ ssize_t tcp_read_from_rcv_buff(void *sock, size_t len, unsigned char *buff)
 
 	bool prev_low_wndw = b->rcv_wnd < TCP_MSS_DEFAULT_FALLBACK;
 	ssize_t r = blocking_read_from_rcv_buff(&conn->rcv_buffer, buff, len);
-	printf("READ %ld BYTES FROM BUFFER!\n\n", r);
 	b->rcv_wnd = calc_rcv_wnd_sws(conn);
 	bool curr_low_wnwd = b->rcv_wnd < TCP_MSS_DEFAULT_FALLBACK;
 
 	if (prev_low_wndw && !curr_low_wnwd) {
-		printf("SEND WINDOW UPDATE!! NEW WINDOW: %u \n", b->rcv_wnd);
 		struct pkt *p = allocate_pkt();
 		if (p) {
 			tcp_create_ack_reply(

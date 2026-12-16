@@ -1,4 +1,5 @@
 #include "routing_table.h"
+#include "log.h"
 #include "nw_interface.h"
 #include <arpa/inet.h>
 #include <assert.h>
@@ -104,8 +105,9 @@ struct routing_table *create_routing_table(struct nw_interface *interfaces,
 		if (!out) {
 			free(routes);
 			free(table);
-			fprintf(stderr,
-				"route: gateway provided that's not on any connected subnet\n");
+			LOG_ERR("route",
+				"gateway " IPV4_FMT " is not on any connected subnet",
+				IPV4_ARGS(statics[s].gateway));
 			return NULL;
 		}
 

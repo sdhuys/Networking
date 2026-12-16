@@ -1,9 +1,12 @@
 #include "timer.h"
 #include "container_of.h"
+#include "log.h"
 #include "time_now.h"
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -103,8 +106,8 @@ static bool arm_timer(struct timer_manager *mgr,
 	// newly added timer is first of the heap to time out => trigger polling return to update
 	if (wake) {
 		uint64_t x = 1;
-		printf("writing to evend fd \n");
-		write(mgr->event_fd, &x, sizeof(x));
+		if (write(mgr->event_fd, &x, sizeof(x)) != sizeof(x))
+			LOG_ERR("timer", "eventfd write: %s", strerror(errno));
 	}
 
 	pthread_mutex_unlock(&mgr->lock);

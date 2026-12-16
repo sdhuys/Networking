@@ -85,3 +85,10 @@ typedef enum {
 	LAYER_NAME_NOT_FOUND = -2,
 	NOT_IMPLEMENTED_YET = -1
 } pkt_result;
+
+// the code's name, e.g. "TCP_CHECKSUM_ERROR"
+const char *pkt_result_name(pkt_result r);
+
+// logs a negative result (a drop, or a reply instead of normal processing) under tag:
+// LOG_WARN when the stack ran short of memory, LOG_DEBUG otherwise. Positive results: nothing.
+void log_pkt_result(const char *tag, pkt_result r);

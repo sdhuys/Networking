@@ -1,10 +1,12 @@
 #include "nw_interface.h"
 #include "buffer_pool.h"
 #include "container_of.h"
+#include "log.h"
 #include "nw_interface.h"
 #include "nw_layer.h"
 #include "pkt.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,7 +25,7 @@ void read_from_interface(struct nw_layer *if_layer)
 		struct pkt *packet = allocate_pkt_wait();
 		ssize_t nread = read(fd, packet->data, MAX_ETH_FRAME_SIZE);
 		if (nread < 0) {
-			printf("NO READ RELEASING \n");
+			LOG_ERR("tap", "read: %s", strerror(errno));
 			release_pkt(packet);
 			continue;
 		}
@@ -47,9 +49,8 @@ void process_ingress_q_packets(struct nw_layer *interface)
 		struct pkt *p = CONTAINER_OF(n, struct pkt, q_node);
 
 		pkt_result result = interface->rcv_up(interface, p);
-		printf("LISTEN LOOP RELEASING \n");
 		release_pkt(p);
-		printf("%d \n\n", result);
+		log_pkt_result("rx", result);
 	}
 }
 
@@ -64,7 +65,7 @@ pkt_result tap_transmit(struct interface_context *ctx, struct nw_interface *nif,
 	ssize_t nwrite = write(nif->fd, (p->data + p->offset), p->len);
 
 	if (nwrite < 0) {
-		perror("Writing to TAP interface");
+		LOG_ERR("tap", "write to %s: %s", nif->name, strerror(errno));
 		return WRITE_ERROR;
 	}
 	return SENT;

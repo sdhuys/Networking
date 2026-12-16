@@ -63,8 +63,16 @@ cmake --build build --target unit_tests system_tests
 ./build/unit_tests --gtest_list_tests                   # every test name
 ```
 
-The stack prints a lot. The test report goes to stderr; the stack's stdout goes to `/dev/null`,
-or to a file with `STACK_LOG=stack.log ./build/unit_tests ...`.
+The test builds log at the DEBUG level (`src/log.h`): state changes, ARP, and the reason for
+every dropped frame. The log is thrown away unless you name a file for it, so the test report
+on stderr stays readable:
+
+```sh
+STACK_LOG=stack.log ./build/unit_tests --gtest_filter='Data.*'
+grep '\[tcp\]' stack.log      # e.g. [tcp] 10.0.0.1:80 > 10.0.0.2:40000 ESTABLISHED -> CLOSE_WAIT
+```
+
+`cmake -DSTACK_LOG_LEVEL=WARN` (or ERR, INFO, DEBUG) builds every target at one level instead.
 
 ### Sanitizers
 
@@ -136,7 +144,8 @@ counts as stalled. `interop_peer` waits for its connections to finish closing be
 so data still in the send buffer isn't lost when the process ends.
 
 Logs and `.pcap` files land in `interop-logs/`; `tcpdump -nn -r interop-logs/<case>.pcap` shows
-what happened. The script also fails a scenario if Linux counted TCP checksum errors
+what happened. `<case>.stack.err` has the stack's DEBUG log, including a
+`[tcp] fault injection: dropped seq=<n>` line for every segment `STACK_DROP_PCT` dropped. The script also fails a scenario if Linux counted TCP checksum errors
 (`/proc/net/snmp`, `InCsumErrors`) on segments from the stack.
 
 #### One scenario
@@ -318,7 +327,7 @@ tests/
                wire.cpp/.hpp  independent TCP frame builder and parser
                blocking.hpp   blocking calls with timeouts
                capture.hpp    frame captures, written as pcap when a test fails
-               test_main.cpp  gtest main (report to stderr, stack output to STACK_LOG)
+               test_main.cpp  gtest main (report to stderr, stack log to STACK_LOG)
   unit/        stack_fixture.hpp   the fixture
                frames.hpp          UDP / ICMP / raw IPv4 frame helpers
                handshake      both opens, half-open limits, RSTs for closed ports and listeners

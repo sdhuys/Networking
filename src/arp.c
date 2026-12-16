@@ -2,6 +2,7 @@
 #include "buffer_pool.h"
 #include "constants.h"
 #include "ethernet.h"
+#include "log.h"
 #include "nw_interface.h"
 #include "nw_layer.h"
 #include "pkt.h"
@@ -103,6 +104,11 @@ void arp_retry_callback(void *arg)
 	assert(n->status == ARP_INCOMPLETE);
 
 	if (n->retries >= ARP_MAX_RETRIES) {
+		LOG_DEBUG("arp",
+			  IPV4_FMT " unreachable after %d requests, dropping %zu queued packets",
+			  IPV4_ARGS(n->ipv4_addr),
+			  ARP_MAX_RETRIES + 1,
+			  n->pending_packets_count);
 		remove_arp_tbl_node(n);
 		pthread_mutex_unlock(&n->table->lock);
 		return;
@@ -173,6 +179,10 @@ pkt_result receive_arp_up(struct nw_layer *self, struct pkt *packet)
 		}
 
 		complete_arp_table_node(arp_entry, arp_data->src_mac);
+		LOG_DEBUG("arp",
+			  IPV4_FMT " is at " MAC_FMT,
+			  IPV4_ARGS(arp_data->src_ip),
+			  MAC_ARGS(arp_data->src_mac));
 
 		struct pkt *flushers[ARP_NODE_PENDING_PKT_CAP];
 		size_t flush_count = arp_entry->pending_packets_count;
@@ -285,48 +295,9 @@ void inc_arp_request_to_reply(struct pkt *packet,
 	memcpy(header->src_ip, temp_ip, header->prtcl_addr_len);
 }
 
-void print_arp_header(struct arp_data *arp_header)
-{
-	printf("ARP Header:\n");
-	printf("  Hardware Type: %u\n", ntohs(arp_header->hw_type));
-	printf("  Protocol Type: 0x%04x\n", ntohs(arp_header->proto_type));
-	printf("  Hardware Address Length: %u\n", arp_header->hw_addr_len);
-	printf("  Protocol Address Length: %u\n", arp_header->prtcl_addr_len);
-	printf("  Operation: %u\n", ntohs(arp_header->operation));
-
-	printf("  Sender MAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
-	       arp_header->src_mac[0],
-	       arp_header->src_mac[1],
-	       arp_header->src_mac[2],
-	       arp_header->src_mac[3],
-	       arp_header->src_mac[4],
-	       arp_header->src_mac[5]);
-
-	printf("  Sender IP: %u.%u.%u.%u\n",
-	       arp_header->src_ip[0],
-	       arp_header->src_ip[1],
-	       arp_header->src_ip[2],
-	       arp_header->src_ip[3]);
-
-	printf("  Target MAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
-	       arp_header->target_mac[0],
-	       arp_header->target_mac[1],
-	       arp_header->target_mac[2],
-	       arp_header->target_mac[3],
-	       arp_header->target_mac[4],
-	       arp_header->target_mac[5]);
-
-	printf("  Target IP: %u.%u.%u.%u\n\n",
-	       arp_header->target_ip[0],
-	       arp_header->target_ip[1],
-	       arp_header->target_ip[2],
-	       arp_header->target_ip[3]);
-}
-
 // creates a new pkt ref, caller must release
 struct pkt *create_arp_request_for(struct nw_layer *self, ipv4_address_t target_ip, size_t if_index)
 {
-	printf("CREATE ARP REQUEST ALLOCATING \n");
 	struct pkt *pkt = allocate_pkt();
 	if (pkt == NULL)
 		return NULL;
@@ -355,14 +326,13 @@ struct pkt *create_arp_request_for(struct nw_layer *self, ipv4_address_t target_
 	memcpy(arp->target_ip, target_ip, IPV4_ADDR_LEN);
 	memset(arp->target_mac, 0x00, MAC_ADDR_LEN);
 
-	print_arp_header(arp);
+	LOG_DEBUG(
+	    "arp", "who-has " IPV4_FMT " on %s", IPV4_ARGS(target_ip), interfaces[if_index].name);
 	return pkt;
 }
 
 pkt_result send_arp_down(struct nw_layer *self, struct pkt *packet)
 {
-	// printf("SENDING ARP DOWN \n");
-	// print_arp_header((struct arp_data_t *)&packet->data[packet->offset]);
 	packet->ethertype = htons(ARP);
 	packet->offset -= sizeof(struct ethernet_header);
 	packet->len += sizeof(struct ethernet_header);

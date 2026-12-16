@@ -28,6 +28,23 @@ elseif(NOT STACK_SANITIZE STREQUAL "")
   message(FATAL_ERROR "STACK_SANITIZE must be empty, 'address' or 'thread'")
 endif()
 
+# Log level (src/log.h): ERR, WARN, INFO or DEBUG. Empty: INFO for the program, DEBUG for
+# unit_tests, system_tests and interop_peer (the tests discard it unless STACK_LOG is set).
+set(STACK_LOG_LEVEL "" CACHE STRING "Stack log level: '', ERR, WARN, INFO or DEBUG")
+set(STACK_LOG_LEVELS ERR WARN INFO DEBUG)
+if(NOT STACK_LOG_LEVEL STREQUAL "" AND NOT STACK_LOG_LEVEL IN_LIST STACK_LOG_LEVELS)
+  message(FATAL_ERROR "STACK_LOG_LEVEL must be empty, ERR, WARN, INFO or DEBUG")
+endif()
+
+# sets the log level of target: STACK_LOG_LEVEL if given, otherwise default
+function(stack_log_level target default)
+  set(level ${default})
+  if(NOT STACK_LOG_LEVEL STREQUAL "")
+    set(level ${STACK_LOG_LEVEL})
+  endif()
+  target_compile_definitions(${target} PRIVATE STACK_LOG_LEVEL=LOG_LVL_${level})
+endfunction()
+
 # ---- Source files ----
 # Stack source files shared by the main executable and the tests.
 # time_now.c is not in this list: the unit tests link a controllable clock instead, see
@@ -47,8 +64,10 @@ set(STACK_SOURCES
   src/icmp.c
   src/ipv4.c
   src/layer_router.c
+  src/log.c
   src/nw_interface.c
   src/ping_test.c
+  src/pkt_result.c
   src/pkt_ring_buffer.c
   src/queue.c
   src/routing_table.c
@@ -88,6 +107,7 @@ set(MAIN_SOURCES
 # ---- Main executable ----
 add_executable(networking ${MAIN_SOURCES})
 target_compile_options(networking PRIVATE -Wall -Wextra -rdynamic)
+stack_log_level(networking INFO)
 
 # ---- Tests ----
 # unit_tests:   one stack, no threads, fake clock; the test plays the remote peer
@@ -131,6 +151,7 @@ if(BUILD_TESTING)
     target_include_directories(${t} PRIVATE ${TEST_INCLUDE_DIRS})
     target_compile_options(${t} PRIVATE -Wall -Wextra)
     target_link_libraries(${t} PRIVATE GTest::gtest pthread)
+    stack_log_level(${t} DEBUG)
   endforeach()
 
   add_executable(interop_peer EXCLUDE_FROM_ALL
@@ -138,6 +159,7 @@ if(BUILD_TESTING)
   target_include_directories(interop_peer PRIVATE ${TEST_INCLUDE_DIRS})
   target_compile_options(interop_peer PRIVATE -Wall -Wextra)
   target_link_libraries(interop_peer PRIVATE pthread)
+  stack_log_level(interop_peer DEBUG) # to interop-logs/<case>.stack.err
 
   # deliberate TCP send drops (send_tcp_down), interop runs only; no other build has them
   target_compile_definitions(interop_peer PRIVATE STACK_FAULT_INJECTION)

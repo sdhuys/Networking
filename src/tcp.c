@@ -3,6 +3,7 @@
 #include "checksum.h"
 #include "ipv4.h"
 #include "layer_router.h"
+#include "log.h"
 #include "nw_layer.h"
 #include "pkt.h"
 #include "pkt_result.h"
@@ -29,7 +30,7 @@ pkt_result send_tcp_down(struct nw_layer *self, struct pkt *packet)
 {
 #ifdef STACK_FAULT_INJECTION
 	if (fault_drop_tx()) {
-		printf("DROP seq=%u\n", packet->tcp_seq);
+		LOG_DEBUG("tcp", "fault injection: dropped seq=%u", packet->tcp_seq);
 		return SENT;
 	}
 #endif
@@ -216,7 +217,11 @@ pkt_result tcp_fast_reply_syn_cookie(struct tcp_ipv4_listener *listener,
 
 	packet->len = sizeof(*seg->header) + calc_tcp_options_len(packet->tcp_options);
 	packet->offset = PKT_SIZE - packet->len;
-	printf("SENDING SYN COOKIE DOWN \n");
+	LOG_DEBUG("tcp",
+		  "listen queue full on port %u, SYN cookie to " IPV4_FMT ":%u",
+		  packet->src_port,
+		  IPV4_ARGS(packet->dest_ip),
+		  packet->dest_port);
 	return tcp->send_down(tcp, packet);
 }
 

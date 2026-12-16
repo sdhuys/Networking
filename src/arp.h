@@ -77,7 +77,6 @@ extern "C" {
 
 pkt_result receive_arp_up(struct nw_layer *self, struct pkt *packet);
 pkt_result send_arp_down(struct nw_layer *self, struct pkt *packet);
-void print_arp_header(struct arp_data *arp_header);
 void inc_arp_request_to_reply(struct pkt *packet,
 			      struct arp_data *header,
 			      mac_address_t requested_address);

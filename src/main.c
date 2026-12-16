@@ -1,6 +1,7 @@
 #include "app.h"
 #include "buffer_pool.h"
 #include "hash.h"
+#include "log.h"
 #include "nw_interface.h"
 #include "ping_test.h"
 #include "pkt.h"
@@ -80,8 +81,15 @@ int main()
 	size_t if_count = 2;
 
 	struct stack *stack = construct_stack(nw_if, if_count, static_routes, static_routes_count);
-	if (!stack)
+	if (!stack) {
+		LOG_ERR("main", "construct_stack failed");
 		return 2;
+	}
+	LOG_INFO("main",
+		 "stack up: " IPV4_FMT " on tap0, host side " IPV4_FMT ", MTU %d",
+		 IPV4_ARGS(stack_ip_addr),
+		 IPV4_ARGS(tap_ip_addr),
+		 STACK_MTU);
 	init_buffer_pool();
 
 	struct nw_layer *tap = stack->if_layer;

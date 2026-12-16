@@ -265,8 +265,9 @@ int th_inject(th_stack *s, const uint8_t *frame, size_t len)
 	p->if_index = 0; // arrived on test0, as read_from_interface marks frames from tap0
 	capture_rx(s, 0, frame, len);
 	struct nw_layer *ifl = s->stack->if_layer;
-	int r = ifl->rcv_up(ifl, p);
+	pkt_result r = ifl->rcv_up(ifl, p);
 	release_pkt(p);
+	log_pkt_result("rx", r);
 	return r;
 }
 
@@ -300,8 +301,9 @@ size_t th_pump_tx(th_stack *s)
 			break;
 		struct pkt *p;
 		while ((p = h.ops->try_get_pkt(h.sock)) != NULL) {
-			h.ops->send_pkt(st, p);
+			pkt_result r = h.ops->send_pkt(st, p);
 			release_pkt(p);
+			log_pkt_result("tx", r);
 			built++;
 		}
 		release_socket(h);
@@ -318,8 +320,9 @@ size_t th_drain_ingress(th_stack *s)
 	struct queue_node *node;
 	while ((node = pop_q(ic->ingress_q)) != NULL) {
 		struct pkt *p = CONTAINER_OF(node, struct pkt, q_node);
-		ifl->rcv_up(ifl, p);
+		pkt_result r = ifl->rcv_up(ifl, p);
 		release_pkt(p);
+		log_pkt_result("rx", r);
 		n++;
 	}
 	return n;
