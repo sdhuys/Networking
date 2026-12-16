@@ -30,13 +30,6 @@ void read_from_interface(struct nw_layer *if_layer)
 		packet->len = (size_t)nread;
 		packet->offset = 0;
 		packet->if_index = 0;
-		FILE *log = fopen("io.txt", "a");
-		if (log) {
-			for (size_t i = 0; i < packet->len; i++)
-				fprintf(log, "%02X", packet->data[i + packet->offset]);
-			fprintf(log, "\n");
-			fclose(log);
-		}
 		push_q(interface_context->ingress_q, &packet->q_node);
 		release_pkt(packet);
 	}
@@ -68,14 +61,6 @@ pkt_result send_up_to_ethernet(struct nw_layer *if_layer, struct pkt *packet)
 
 pkt_result tap_transmit(struct interface_context *ctx, struct nw_interface *nif, struct pkt *p)
 {
-	FILE *log = fopen("io.txt", "a");
-	if (log) {
-		for (size_t i = 0; i < p->len; i++)
-			fprintf(log, "%02X", p->data[i + p->offset]);
-		fprintf(log, "\n");
-		fclose(log);
-	}
-
 	ssize_t nwrite = write(nif->fd, (p->data + p->offset), p->len);
 
 	if (nwrite < 0) {
@@ -87,14 +72,6 @@ pkt_result tap_transmit(struct interface_context *ctx, struct nw_interface *nif,
 
 pkt_result loopback_transmit(struct interface_context *ctx, struct nw_interface *nif, struct pkt *p)
 {
-	FILE *log = fopen("io.txt", "a");
-	if (log) {
-		for (size_t i = 0; i < p->len; i++)
-			fprintf(log, "%02X", p->data[i + p->offset]);
-		fprintf(log, "\n");
-		fclose(log);
-	}
-
 	push_q(ctx->ingress_q, &p->q_node);
 	return SENT;
 }
