@@ -1,9 +1,11 @@
 // Runs the stack on a TAP device and talks to the Linux kernel's TCP over it.
 // Driven by tests/interop/run_interop.sh; needs root (or CAP_NET_ADMIN), Linux only.
 //
-//   interop_peer echo-server <port> [connections]
+//   interop_peer echo-server <port> [connections] [pause-s]
 //       Listens on <port>, accepts <connections> (default 1) one after another and echoes
-//       every byte back until the client closes, then closes its side.
+//       every byte back until the client closes, then closes its side. With pause-s, stops
+//       reading for that many seconds after the first read of each connection, so the
+//       stack's receive window fills and closes.
 //   interop_peer client <linux-ip> <port> <bytes> [connections]
 //       Connects <connections> times to an echo server on Linux, sends <bytes> while
 //       reading the echo, and checks the echo matches. Exit code 0 = all matched.
@@ -99,7 +101,7 @@ static long send_all(int fd, const unsigned char *d, size_t n)
 	return (long)done;
 }
 
-static int echo_server(uint16_t port, int conns)
+static int echo_server(uint16_t port, int conns, int pause_s)
 {
 	int l = open_listener(stack, SOCK_TCP, port);
 	if (l < 0) {
@@ -116,7 +118,13 @@ static int echo_server(uint16_t port, int conns)
 			return 1;
 		}
 		long total = 0, r;
+		bool paused = false;
 		while ((r = receive(stack, c, buf, sizeof buf)) > 0) {
+			if (pause_s > 0 && !paused) {
+				paused = true;
+				sleep((unsigned)pause_s); // not reading: Linux must wait out the
+							  // zero window
+			}
 			if (send_all(c, buf, (size_t)r) != r) {
 				fprintf(stderr, "echo: send failed\n");
 				return 1;
@@ -207,7 +215,9 @@ int main(int argc, char **argv)
 	alarm(600); // last resort; run_interop.sh has its own per-case timeout
 	start_stack();
 	if (strcmp(argv[1], "echo-server") == 0)
-		return echo_server((uint16_t)atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 1);
+		return echo_server((uint16_t)atoi(argv[2]),
+				   argc > 3 ? atoi(argv[3]) : 1,
+				   argc > 4 ? atoi(argv[4]) : 0);
 	if (strcmp(argv[1], "client") == 0 && argc >= 5)
 		return client(argv[2],
 			      (uint16_t)atoi(argv[3]),

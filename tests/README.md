@@ -6,7 +6,7 @@ Three levels, from fast and exact to slow and realistic:
 |---|---|---|---|
 | `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 260 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
-| `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 12 scenarios. | a few minutes | interoperability with a real, independent TCP |
+| `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 14 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
 The tests build the stack from `src/` and link two replacements:
 `tests/fakes/fake_time.c` (a clock the unit tests move by hand) and `tests/fakes/fake_random.c`
@@ -125,7 +125,8 @@ creates itself (some ARP and routing tests) aren't recorded.
 
 Needs root and `python3`. The scenarios with delay, loss, reordering or duplication also need
 `iproute2` with the netem module (`sudo modprobe sch_netem`); without it they're skipped.
-`tcpdump` is optional (captures go next to the logs).
+`tcpdump` is optional (captures go next to the logs), but without it the zero-window scenarios
+can't check that a window actually closed.
 
 ```sh
 cmake --build build --target interop_peer
@@ -139,7 +140,10 @@ without IPv6, because it can't write `disable_ipv6`.
 Each scenario creates `tap0` (192.168.100.1, the stack is .2), runs an echo test and checks every
 byte that comes back. In `stack-server` scenarios Linux is the client; in `stack-client` scenarios
 the stack connects to a Linux echo server. `netem` impairs Linux → stack; `STACK_DROP_PCT` impairs
-stack → Linux. A scenario that produces no result within `CASE_TIMEOUT` seconds (default 120)
+stack → Linux. In `zero_window_stack` and `zero_window_linux` the echo server (the stack, or
+Linux on a 16 KB receive buffer) stops reading for 3 s after its first read, so its receive window
+fills and closes and the sender has to wait it out with zero-window probes; the scenario fails if
+the capture shows no zero window from that side. A scenario that produces no result within `CASE_TIMEOUT` seconds (default 120)
 counts as stalled. `interop_peer` waits for its connections to finish closing before it exits,
 so data still in the send buffer isn't lost when the process ends.
 
