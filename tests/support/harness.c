@@ -47,7 +47,27 @@ struct th_stack {
 	uint8_t ip[4];
 	th_tx_fn tx_fn;
 	void *tx_user;
+	pthread_mutex_t cap_lock; // capture_fn and the frame order it sees
+	th_capture_fn capture_fn;
+	void *capture_user;
 };
+
+// RX: record the frame before the stack processes it. Not held across processing, which may send
+static void capture_rx(struct th_stack *s, int ifindex, const uint8_t *f, size_t len)
+{
+	pthread_mutex_lock(&s->cap_lock);
+	if (s->capture_fn)
+		s->capture_fn(s->capture_user, ifindex, 0, f, len);
+	pthread_mutex_unlock(&s->cap_lock);
+}
+
+void th_set_capture(th_stack *s, th_capture_fn fn, void *user)
+{
+	pthread_mutex_lock(&s->cap_lock);
+	s->capture_fn = fn;
+	s->capture_user = user;
+	pthread_mutex_unlock(&s->cap_lock);
+}
 
 // interface -> harness stack, so the transmit replacement finds its callback
 static struct th_stack *registry[TH_MAX_STACKS];
@@ -100,9 +120,41 @@ static pkt_result th_transmit(struct interface_context *ctx,
 	struct th_stack *s = find_by_iface(nif);
 	if (!s)
 		return WRITE_ERROR;
+	// the TX worker and the RX thread both send: record and hand over under one lock, so the
+	// capture has the frames in the order they reached the "wire"
+	pthread_mutex_lock(&s->cap_lock);
+	if (s->capture_fn)
+		s->capture_fn(s->capture_user, 0, 1, p->data + p->offset, p->len);
 	if (s->tx_fn)
 		s->tx_fn(s->tx_user, p->data + p->offset, p->len);
+	pthread_mutex_unlock(&s->cap_lock);
 	return SENT;
+}
+
+static struct th_stack *find_by_lo_iface(const struct nw_interface *nif)
+{
+	size_t n = atomic_load(&registry_count);
+	for (size_t i = 0; i < n; i++)
+		if (&registry[i]->ifaces[1] == nif)
+			return registry[i];
+	return NULL;
+}
+
+// transmit function of the loopback interface: records the frame, then does what the stack's
+// loopback_transmit does. Under the capture lock, so the order is the ingress queue's
+static pkt_result th_loopback_transmit(struct interface_context *ctx,
+				       struct nw_interface *nif,
+				       struct pkt *p)
+{
+	struct th_stack *s = find_by_lo_iface(nif);
+	if (!s)
+		return loopback_transmit(ctx, nif, p);
+	pthread_mutex_lock(&s->cap_lock);
+	if (s->capture_fn)
+		s->capture_fn(s->capture_user, 1, 1, p->data + p->offset, p->len);
+	pkt_result r = loopback_transmit(ctx, nif, p);
+	pthread_mutex_unlock(&s->cap_lock);
+	return r;
 }
 
 static void parse_ip(const char *str, uint8_t out[4])
@@ -129,6 +181,7 @@ th_stack *th_stack_create_gw(
 	parse_ip(ip, s->ip);
 	memcpy(s->mac, mac, 6);
 	s->tx_fn = tx_fn;
+	pthread_mutex_init(&s->cap_lock, NULL);
 	s->tx_user = tx_user;
 
 	// same two interfaces as main.c: the "wire" on a /24, and loopback.
@@ -145,7 +198,7 @@ th_stack *th_stack_create_gw(
 			 lo_ip,
 			 lo_mask,
 			 1500,
-			 loopback_transmit,
+			 th_loopback_transmit,
 			 IF_NOARP | IF_LOOPBACK);
 
 	// register before construct_stack: nothing is sent during construction, but keep the
@@ -210,6 +263,7 @@ int th_inject(th_stack *s, const uint8_t *frame, size_t len)
 	p->offset = 0;
 	p->len = len;
 	p->if_index = 0; // arrived on test0, as read_from_interface marks frames from tap0
+	capture_rx(s, 0, frame, len);
 	struct nw_layer *ifl = s->stack->if_layer;
 	int r = ifl->rcv_up(ifl, p);
 	release_pkt(p);
@@ -229,6 +283,7 @@ bool th_enqueue_ingress(th_stack *s, const uint8_t *frame, size_t len)
 	p->len = len;
 	p->if_index = 0;
 	struct interface_context *ic = (struct interface_context *)s->stack->if_layer->context;
+	capture_rx(s, 0, frame, len);
 	bool ok = push_q(ic->ingress_q, &p->q_node); // the queue takes its own reference
 	release_pkt(p);
 	return ok;

@@ -82,6 +82,37 @@ cmake --build build-tsan --target system_tests
 
 Both run clean.
 
+### Captures of failing tests
+
+Every unit and system test records the frames its stacks send and receive, in memory. When a
+test fails, they are written as pcap files, and the failure output says where:
+
+```
+  capture: test-captures/Transfer.TwoPercentLoss.a.test0.pcap (1235 frames)
+```
+
+The files go to `test-captures/` in the working directory (the build directory under ctest),
+one per stack and interface: `<Suite>.<Test>.<stack>.<interface>.pcap`.
+
+- **Unit tests:** the stack is `stack`, and the timestamps are the fake clock's: 1970-01-01 plus
+  the test's simulated time, so a delayed ACK shows up exactly 200 ms after the data.
+- **System tests:** stacks `a` and `b`, real time. Each file is that stack's view of the wire
+  *after* the link's impairments: a frame in `a`'s file that is missing from `b`'s was lost on
+  the link, and a frame that appears twice in `b`'s was duplicated.
+- **Loopback** traffic goes to `<stack>.lo.pcap` (e.g. `Transfer.LoopbackOnOneStack`).
+
+Only the last 4,096 frames per interface are kept; set `TEST_CAPTURE_FRAMES` for more. Set
+`TEST_CAPTURE=always` to write the files for passing tests too:
+
+```sh
+TEST_CAPTURE=always build/system_tests --gtest_filter='Transfer.TwoPercentLoss'
+tcpdump -nn -r test-captures/Transfer.TwoPercentLoss.a.test0.pcap | head
+```
+
+The recording happens in the test harness (`tests/support/capture.hpp`), not in the stack:
+`src/` is unchanged, and the tests still run exactly the code that ships. Extra stacks a test
+creates itself (some ARP and routing tests) aren't recorded.
+
 ### Interop with Linux
 
 Needs root and `python3`. The scenarios with delay, loss, reordering or duplication also need
@@ -286,6 +317,7 @@ tests/
   support/     harness.c/.h   C glue: builds stacks without TAP, drives TX, timers and loopback
                wire.cpp/.hpp  independent TCP frame builder and parser
                blocking.hpp   blocking calls with timeouts
+               capture.hpp    frame captures, written as pcap when a test fails
                test_main.cpp  gtest main (report to stderr, stack output to STACK_LOG)
   unit/        stack_fixture.hpp   the fixture
                frames.hpp          UDP / ICMP / raw IPv4 frame helpers

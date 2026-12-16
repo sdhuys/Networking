@@ -4,6 +4,7 @@
 // stack sends.
 
 #include "blocking.hpp"
+#include "capture.hpp"
 #include "fake_env.h"
 #include "harness.h"
 #include "wire.hpp"
@@ -46,6 +47,9 @@ class StackTest : public ::testing::Test
 	const Mac peer_mac{0x02, 0, 0, 0, 0, 0x01};
 
 	th_stack *st = nullptr;
+	// frames the stack sent and received, timestamped with the fake clock: a pcap of a failing
+	// test shows the simulated times (1970-01-01 plus the test's milliseconds)
+	FrameCapture capture{[] { return (uint64_t)fake_clock_ms() * 1000; }};
 	int pool_baseline = 0;
 	bool check_pool_leaks = true;
 
@@ -56,10 +60,12 @@ class StackTest : public ::testing::Test
 		pool_baseline = th_pool_free_count();
 		st = th_stack_create(STACK_IP, stack_mac.data(), &StackTest::on_tx, this);
 		th_stack_add_arp(st, PEER_IP, peer_mac.data());
+		capture.attach(st, "stack");
 	}
 
 	void TearDown() override
 	{
+		capture.write_for_current_test(HasFailure());
 		if (!check_pool_leaks || HasFailure() || stack_hung_)
 			return; // a failed test may legitimately leave packets behind
 		// Packets a test still holds are its own business, but everything the stack

@@ -3,6 +3,7 @@
 // (-DSTACK_SANITIZE=thread) to check the locking.
 
 #include "blocking.hpp"
+#include "capture.hpp"
 #include "harness.h"
 #include "link.hpp"
 
@@ -73,12 +74,15 @@ class Transfer : public ::testing::Test
       protected:
 	Link *link = nullptr;
 	uint16_t next_port = 20000;
+	FrameCapture capture; // what each stack sent and received, after the link's impairments
 
 	void SetUp() override
 	{
 		const auto *info = ::testing::UnitTest::GetInstance()->current_test_info();
 		uint32_t seed = (uint32_t)std::hash<std::string>{}(info->name());
 		link = new Link(IP_A, IP_B, seed); // never deleted: see Link::close()
+		capture.attach(link->a, "a");
+		capture.attach(link->b, "b");
 		link->start_stacks();
 	}
 
@@ -98,6 +102,7 @@ class Transfer : public ::testing::Test
 				    (unsigned long long)link->stats[d].ingress_full.load());
 		}
 		link->close();
+		capture.write_for_current_test(HasFailure());
 	}
 
 	struct Pair {

@@ -63,6 +63,14 @@ void th_stack_add_arp(th_stack *s, const char *ip, const uint8_t mac[6]); // sta
 const uint8_t *th_stack_mac(th_stack *s);
 struct stack *th_stack_raw(th_stack *s);
 
+// ---- frame capture (tests/support/capture.hpp writes it to pcap files) ----
+// fn sees every frame the stack sends or receives: ifindex 0 = test0, 1 = loopback; dir 0 =
+// received, 1 = sent. Calls are made under a per-stack lock, sends in the order they reach the
+// "wire"; once th_set_capture(s, NULL, NULL) returns, no call is running.
+typedef void (*th_capture_fn)(
+    void *user, int ifindex, int dir, const uint8_t *frame, size_t len);
+void th_set_capture(th_stack *s, th_capture_fn fn, void *user);
+
 // Deliver a frame synchronously on the calling thread, as the RX thread would.
 // Returns the stack's pkt_result value.
 int th_inject(th_stack *s, const uint8_t *frame, size_t len);
