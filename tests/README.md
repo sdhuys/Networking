@@ -10,8 +10,8 @@ Three levels, from fast and exact to slow and realistic:
 
 The tests build the stack from `src/` and link two replacements:
 `tests/fakes/fake_time.c` (a clock the unit tests move by hand) and `tests/fakes/fake_random.c`
-(the drop-rate control described below). The main `networking` binary links the real
-`time_now.c` and has no deliberate drop.
+(the drop-rate control described below). The `stack` library, which the examples link, has
+the real `time_now.c` and no deliberate drop.
 
 ### Where losses come from
 
@@ -32,8 +32,8 @@ cmake -S . -B build                      # configure, once (the first run downlo
 cmake --build build --target check       # build both suites, then run every test through ctest
 ```
 
-`cmake --build build` on its own only builds the default target, the `networking` executable: the
-test executables are excluded from it, so build them by name (`--target unit_tests`, `--target
+`cmake --build build` on its own only builds the default targets, the `stack` library and the
+examples: the test executables are excluded from it, so build them by name (`--target unit_tests`, `--target
 system_tests`) or through `check`. Running `ctest` without building them first reports them as
 `NOT_BUILT`.
 
@@ -63,7 +63,7 @@ cmake --build build --target unit_tests system_tests
 ./build/unit_tests --gtest_list_tests                   # every test name
 ```
 
-The test builds log at the DEBUG level (`src/log.h`): state changes, ARP, and the reason for
+The test builds log at the DEBUG level (`include/log.h`): state changes, ARP, and the reason for
 every dropped frame. The log is thrown away unless you name a file for it, so the test report
 on stderr stays readable:
 
@@ -132,8 +132,8 @@ cmake --build build --target interop_peer
 sudo tests/interop/run_interop.sh build/interop_peer
 ```
 
-`interop_peer` sets up `tap0` with the stack's own `tap_setup`, the same interfaces as `main.c`
-(tap0 + loopback) and a default route via 192.168.100.1. `tap_setup` fails on a kernel booted
+`interop_peer` brings the stack up with `stack_create` and `stack_start`, like the file_transfer
+example: tap0 + loopback and a default route via 192.168.100.1. `tap_setup` fails on a kernel booted
 without IPv6, because it can't write `disable_ipv6`.
 
 Each scenario creates `tap0` (192.168.100.1, the stack is .2), runs an echo test and checks every
@@ -303,7 +303,7 @@ Two checks run in every test without being asked:
   failure here means a `retain_pkt` without a matching `release_pkt`. Other references, such as a
   listener's or a connection's, aren't counted.
 
-Each test stack has two interfaces, like `main.c`: `test0` (the "wire", whose transmit function
+Each test stack has two interfaces, like one from `stack_create`: `test0` (the "wire", whose transmit function
 hands frames to the test) and loopback. Injected frames are marked as arriving on `test0`.
 `th_stack_create_gw()` adds a default route via a gateway on `test0`'s subnet. Loopback has no RX
 thread in the unit tests: `th_drain_ingress()` processes what loopback put on the ingress queue.

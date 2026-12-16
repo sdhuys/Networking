@@ -14,18 +14,11 @@
 // to stderr).
 
 #include "api.h"
-#include "buffer_pool.h"
 #include "fake_env.h"
-#include "hash.h"
-#include "nw_interface.h"
-#include "routing_table.h"
+// internals, only for live_connections()
 #include "socket_manager.h"
 #include "stack.h"
-#include "stack_constructor.h"
-#include "stack_tx_worker.h"
-#include "tap.h"
 #include "tcp_conn_htable.h"
-#include "timer_worker.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -37,71 +30,31 @@
 #include <unistd.h>
 
 #define TAP_NAME "tap0"
-#define STACK_MTU 1500
 
 static struct stack *stack;
 
-// ---------------------------------------------------------------- stack threads
-
-static void *rx_reader(void *arg)
-{
-	read_from_interface((struct nw_layer *)arg);
-	return NULL;
-}
-static void *rx_processor(void *arg)
-{
-	process_ingress_q_packets((struct nw_layer *)arg);
-	return NULL;
-}
+// ---------------------------------------------------------------- stack
 
 static void start_stack(void)
 {
-	// same interfaces and routes as main.c
-	const ipv4_address_t tap_ip = {192, 168, 100, 1};
-	const ipv4_address_t stack_ip = {192, 168, 100, 2};
-	const ipv4_address_t mask = {255, 255, 255, 0};
-	const ipv4_address_t lo_ip = {127, 0, 0, 1};
-	const ipv4_address_t lo_mask = {255, 0, 0, 0};
-	const mac_address_t lo_mac = {0};
-	const mac_address_t stack_mac = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
-
-	hash_init();
 	fake_drop_from_env();
-
-	char name[] = TAP_NAME;
-	int fd = tap_setup(name, tap_ip, mask, STACK_MTU);
-	if (fd < 0) {
-		fprintf(stderr, "interop_peer: TAP setup failed (run as root)\n");
-		exit(2);
-	}
-
-	static struct nw_interface nw_if[2];
-	set_nw_if_struct(
-	    &nw_if[0], fd, TAP_NAME, stack_mac, stack_ip, mask, STACK_MTU, tap_transmit, 0);
-	set_nw_if_struct(&nw_if[1],
-			 -1,
-			 "lo",
-			 lo_mac,
-			 lo_ip,
-			 lo_mask,
-			 STACK_MTU,
-			 loopback_transmit,
-			 IF_NOARP | IF_LOOPBACK);
-	static struct static_route default_route = {.prefix = {0}, .mask = {0}};
-	memcpy(default_route.gateway, tap_ip, IPV4_ADDR_LEN);
-
-	stack = construct_stack(nw_if, 2, &default_route, 1);
+	struct stack_config cfg = {
+	    .tap_name = TAP_NAME,
+	    .tap_ip = {192, 168, 100, 1},
+	    .stack_ip = {192, 168, 100, 2},
+	    .mask = {255, 255, 255, 0},
+	    .mac = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01},
+	    .mtu = 1500,
+	};
+	stack = stack_create(&cfg);
 	if (!stack) {
-		fprintf(stderr, "interop_peer: construct_stack failed\n");
+		fprintf(stderr, "interop_peer: stack_create failed (run as root)\n");
 		exit(2);
 	}
-	init_buffer_pool();
-
-	pthread_t t;
-	pthread_create(&t, NULL, rx_reader, stack->if_layer);
-	pthread_create(&t, NULL, rx_processor, stack->if_layer);
-	pthread_create(&t, NULL, start_timers_loop, stack);
-	pthread_create(&t, NULL, stack_transmission_loop, stack);
+	if (stack_start(stack) < 0) {
+		fprintf(stderr, "interop_peer: stack_start failed\n");
+		exit(2);
+	}
 	fprintf(stderr, "interop_peer: stack up on %s (stack 192.168.100.2)\n", TAP_NAME);
 }
 

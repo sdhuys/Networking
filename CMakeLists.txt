@@ -28,8 +28,9 @@ elseif(NOT STACK_SANITIZE STREQUAL "")
   message(FATAL_ERROR "STACK_SANITIZE must be empty, 'address' or 'thread'")
 endif()
 
-# Log level (src/log.h): ERR, WARN, INFO or DEBUG. Empty: INFO for the program, DEBUG for
-# unit_tests, system_tests and interop_peer (the tests discard it unless STACK_LOG is set).
+# Log level (include/log.h): ERR, WARN, INFO or DEBUG. Empty: INFO for the library and the
+# examples, DEBUG for unit_tests, system_tests and interop_peer (the tests discard it unless
+# STACK_LOG is set).
 set(STACK_LOG_LEVEL "" CACHE STRING "Stack log level: '', ERR, WARN, INFO or DEBUG")
 set(STACK_LOG_LEVELS ERR WARN INFO DEBUG)
 if(NOT STACK_LOG_LEVEL STREQUAL "" AND NOT STACK_LOG_LEVEL IN_LIST STACK_LOG_LEVELS)
@@ -46,13 +47,12 @@ function(stack_log_level target default)
 endfunction()
 
 # ---- Source files ----
-# Stack source files shared by the main executable and the tests.
+# Stack source files shared by the library and the tests.
 # time_now.c is not in this list: the unit tests link a controllable clock instead, see
 # tests/fakes. The test targets also link tests/fakes/fake_random.c, the drop-rate control
 # for the STACK_FAULT_INJECTION build (interop_peer).
 set(STACK_SOURCES
-  src/api.c  
-  src/app.c
+  src/api.c
   src/arp.c
   src/buffer_pool.c
   src/byte_ring_buffers.c
@@ -66,7 +66,6 @@ set(STACK_SOURCES
   src/layer_router.c
   src/log.c
   src/nw_interface.c
-  src/ping_test.c
   src/pkt_result.c
   src/pkt_ring_buffer.c
   src/queue.c
@@ -74,6 +73,7 @@ set(STACK_SOURCES
   src/socket_manager.c
   src/sockfd_manager.c
   src/stack_constructor.c
+  src/stack_lifecycle.c
   src/stack_tx_worker.c
   src/syn_cookie.c
   src/tap.c
@@ -93,21 +93,20 @@ set(STACK_SOURCES
   src/window_helpers.c
 )
 
-set(LIB_SOURCES
-  ${STACK_SOURCES}
-  src/time_now.c
-)
+# ---- The stack library ----
+# What programs link. include/ is its interface: api.h, log.h and the types they use.
+add_library(stack STATIC ${STACK_SOURCES} src/time_now.c)
+target_include_directories(stack PUBLIC include PRIVATE src)
+target_compile_options(stack PRIVATE -Wall -Wextra)
+target_link_libraries(stack PUBLIC pthread)
+stack_log_level(stack INFO)
 
-# Main executable source files
-set(MAIN_SOURCES
-  ${LIB_SOURCES}
-  src/main.c
-)
-
-# ---- Main executable ----
-add_executable(networking ${MAIN_SOURCES})
-target_compile_options(networking PRIVATE -Wall -Wextra -rdynamic)
-stack_log_level(networking INFO)
+# ---- Examples ----
+# file_transfer: the stack on tap0 sends a file to itself over loopback (needs root)
+add_executable(file_transfer examples/file_transfer/main.c examples/file_transfer/app.c)
+target_compile_options(file_transfer PRIVATE -Wall -Wextra -rdynamic)
+target_link_libraries(file_transfer PRIVATE stack)
+stack_log_level(file_transfer INFO)
 
 # ---- Tests ----
 # unit_tests:   one stack, no threads, fake clock; the test plays the remote peer
@@ -132,6 +131,7 @@ if(BUILD_TESTING)
     tests/fakes/fake_random.c
   )
   set(TEST_INCLUDE_DIRS
+    ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/tests/support
     ${CMAKE_SOURCE_DIR}/tests/fakes
@@ -184,6 +184,9 @@ file(GLOB_RECURSE ALL_SOURCE_FILES
      CONFIGURE_DEPENDS
      ${CMAKE_SOURCE_DIR}/src/*.c
      ${CMAKE_SOURCE_DIR}/src/*.h
+     ${CMAKE_SOURCE_DIR}/include/*.h
+     ${CMAKE_SOURCE_DIR}/examples/*.c
+     ${CMAKE_SOURCE_DIR}/examples/*.h
 )
 
 add_custom_target(format
