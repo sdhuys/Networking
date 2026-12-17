@@ -163,6 +163,8 @@ const char *pkt_result_name(pkt_result r)
 		return "LAYER_NAME_NOT_FOUND";
 	case NOT_IMPLEMENTED_YET:
 		return "NOT_IMPLEMENTED_YET";
+	case LOOPBACK_TX_INGRESS_Q_FULL:
+		return "LOOPBACK_TX_INGRESS_Q_FULL";
 	}
 	return "UNKNOWN_RESULT"; // no default: -Wswitch flags a new code missing here
 }
@@ -175,6 +177,7 @@ static bool is_local_failure(pkt_result r)
 	case SYN_COOKIE_OUT_OF_MEMORY:
 	case TCP_CONN_CREATION_ERROR:
 	case TCP_CONN_HTABLE_ADD_FAILED:
+	case LOOPBACK_TX_INGRESS_Q_FULL:
 		return true;
 	default:
 		return false;
