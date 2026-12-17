@@ -1,9 +1,12 @@
 #include "udp_hashtable.h"
 #include "hash.h"
+#include "socket_manager.h"
 #include "udp_socket.h"
 #include <stdlib.h>
 #include <string.h>
 
+// Sockets can share a port when their addresses differ: one bound to any address and others
+// bound to specific ones. False if the address is taken.
 bool add_to_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_ipv4_socket *socket)
 {
 	uint32_t hash = calc_udp_hash(socket->local_port, htable);
@@ -12,19 +15,21 @@ bool add_to_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_ipv4_s
 
 	struct udp_ipv4_sckt_htable_node *node = htable->buckets[hash];
 	while (node != NULL) {
-		if (node->socket->local_port == socket->local_port) {
+		struct udp_ipv4_socket *other = node->socket;
+		if (other->local_port == socket->local_port
+		    && memcmp(other->local_addr, socket->local_addr, IPV4_ADDR_LEN) == 0) {
 			pthread_mutex_unlock(&htable->bucket_locks[hash]);
 			return false;
 		}
 		node = node->next;
 	}
-	retain_udp_socket(socket);
 	struct udp_ipv4_sckt_htable_node *new_node = malloc(
 	    sizeof(struct udp_ipv4_sckt_htable_node));
 	if (new_node == NULL) {
 		pthread_mutex_unlock(&htable->bucket_locks[hash]);
 		return false;
 	}
+	retain_udp_socket(socket);
 
 	new_node->socket = socket;
 	new_node->next = htable->buckets[hash];
@@ -33,6 +38,8 @@ bool add_to_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_ipv4_s
 	return true;
 }
 
+// The socket for a datagram to addr:port: the one bound to addr itself if there is one, else
+// one bound to any address. Retained.
 struct udp_ipv4_socket *query_udp_hashtable(struct udp_ipv4_sckt_htable *htable,
 					    uint16_t port,
 					    ipv4_address_t addr)
@@ -40,27 +47,40 @@ struct udp_ipv4_socket *query_udp_hashtable(struct udp_ipv4_sckt_htable *htable,
 	uint32_t hash = calc_udp_hash(port, htable);
 	pthread_mutex_t *bucket_lock = &(htable->bucket_locks[hash]);
 	pthread_mutex_lock(bucket_lock);
-	struct udp_ipv4_sckt_htable_node *bucket_node = htable->buckets[hash];
 
-	while (bucket_node != NULL) {
-		struct udp_ipv4_socket *socket = bucket_node->socket;
-		if (socket->local_port == port) {
-			retain_udp_socket(socket);
-			pthread_mutex_lock(&socket->lock);
-
-			if (socket->state != UDP_CLOSED) {
-				pthread_mutex_unlock(&socket->lock);
-				pthread_mutex_unlock(bucket_lock);
-				return bucket_node->socket;
-			} else {
-				pthread_mutex_unlock(&socket->lock);
-				release_udp_socket(socket);
-			}
+	struct udp_ipv4_socket *found = NULL;
+	for (struct udp_ipv4_sckt_htable_node *n = htable->buckets[hash]; n; n = n->next) {
+		struct udp_ipv4_socket *socket = n->socket;
+		if (socket->local_port != port)
+			continue;
+		pthread_mutex_lock(&socket->lock);
+		bool closed = socket->state == UDP_CLOSED;
+		pthread_mutex_unlock(&socket->lock);
+		if (closed)
+			continue;
+		if (memcmp(socket->local_addr, addr, IPV4_ADDR_LEN) == 0) {
+			found = socket; // the exact address wins
+			break;
 		}
-		bucket_node = bucket_node->next;
+		if (is_wildcard_addr(socket->local_addr))
+			found = socket;
 	}
+	if (found)
+		retain_udp_socket(found);
 	pthread_mutex_unlock(bucket_lock);
-	return NULL;
+	return found;
+}
+
+// whether any socket in the table has this port
+bool udp_port_used(struct udp_ipv4_sckt_htable *htable, uint16_t port)
+{
+	uint32_t hash = calc_udp_hash(port, htable);
+	pthread_mutex_lock(&htable->bucket_locks[hash]);
+	bool used = false;
+	for (struct udp_ipv4_sckt_htable_node *n = htable->buckets[hash]; n && !used; n = n->next)
+		used = n->socket->local_port == port;
+	pthread_mutex_unlock(&htable->bucket_locks[hash]);
+	return used;
 }
 
 bool remove_from_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_ipv4_socket *socket)
@@ -78,10 +98,6 @@ bool remove_from_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_i
 				prev->next = node->next;
 			else
 				htable->buckets[hash] = node->next;
-
-			pthread_mutex_lock(&socket->lock);
-			socket->state = UDP_CLOSED;
-			pthread_mutex_unlock(&socket->lock);
 
 			release_udp_socket(node->socket);
 			free(node);

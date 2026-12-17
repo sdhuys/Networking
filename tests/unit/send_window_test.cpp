@@ -303,7 +303,10 @@ TEST_F(SendWindow, NagleDoesNotHoldTheFin)
 	EXPECT_TRUE(fin) << "holding the last segment would only delay the close";
 }
 
-TEST_F(SendWindow, NagleIsOnlyForConnections)
+// a listener takes it for the connections it accepts (socket_test.cpp); UDP has none
+TEST_F(SendWindow, NagleIsOnlyForTcp)
 {
-	EXPECT_EQ(th_set_nagle(st, l, true), -2) << "a listener has no send path";
+	int u = th_udp_open(st, 6950);
+	EXPECT_EQ(th_set_nagle(st, u, true), -2) << "UDP has no Nagle";
+	th_close(st, u);
 }

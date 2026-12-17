@@ -47,7 +47,10 @@ const struct socket_ops tcp_conn_ops = {.is_snd_queued = tcp_is_snd_queued,
 					.close = tcp_close_conn,
 					.accept = NULL,
 					.end_snd = tcp_end_snd,
-					.set_nagle = tcp_conn_set_nagle};
+					.set_nagle = tcp_conn_set_nagle,
+					.bind = NULL,
+					.listen = NULL,
+					.connect = NULL};
 
 // "local:port > remote:port", for log lines
 #define CONN_FMT IPV4_FMT ":%u > " IPV4_FMT ":%u"
@@ -1308,11 +1311,11 @@ void tcp_set_state_locked(struct tcp_ipv4_conn *conn,
 				d->abort = true;
 			}
 		} else {
-			pthread_cond_broadcast(&conn->estblshd_cond); // wake tcp_connect()
+			pthread_cond_broadcast(&conn->estblshd_cond); // wake socket_connect()
 		}
 	}
 
-	// tcp_connect() waits for ESTABLISHED or CLOSED under conn->lock.
+	// socket_connect() waits for ESTABLISHED or CLOSED under conn->lock.
 	// Readers and writers don't wait on the state: they're woken where their own conditions
 	// change (data, FIN, room, shutdown, abort), under their own buffer's lock
 	if (state == CLOSED)
@@ -1756,6 +1759,8 @@ void tcp_end_snd(void *sock)
 
 // close(): unlike tcp_end_snd, nobody reads again. Unread data is lost, so the peer gets a
 // RST instead of a FIN, new data that arrives later gets one too in process_tcp_segment.
+// A connect still in SYN_SENT stops there (RFC 9293 3.10.4), which wakes socket_connect.
+// Threads blocked in receive wake up and get -1.
 //  Otherwise it's a normal close, and an orphan left in FIN_WAIT_2 times out
 void tcp_close_conn(struct stack *stack, void *sock)
 {
@@ -1766,8 +1771,11 @@ void tcp_close_conn(struct stack *stack, void *sock)
 
 	pthread_mutex_lock(&conn->lock);
 	conn->user_closed = true;
-	if (conn->rcv_buffer.contiguous_bytes > 0 && tcp_conn_alive(conn)
-	    && conn->state != TIME_WAIT) {
+	pthread_cond_broadcast(&conn->rcv_buffer.cond);
+	if (conn->state == SYN_SENT) {
+		tcp_reset_conn_locked(conn, NULL, 0, &d);
+	} else if (conn->rcv_buffer.contiguous_bytes > 0 && tcp_conn_alive(conn)
+		   && conn->state != TIME_WAIT) {
 		p = allocate_pkt();
 		tcp_reset_conn_locked(conn, p, conn->snd_buffer.snd_nxt, &d);
 	} else {

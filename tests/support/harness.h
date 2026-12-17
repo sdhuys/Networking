@@ -44,6 +44,7 @@ struct th_conn_info {
 	uint32_t rto_ms;
 	bool sack_enabled, ts_enabled, wscale_enabled;
 	bool in_recovery, zero_window_probing; // in_recovery: snd_una before recover
+	bool nagle;
 	size_t snd_used_bytes, rcv_contiguous_bytes;
 };
 
@@ -90,8 +91,10 @@ size_t th_drain_ingress(th_stack *s);
 void th_start_threads(th_stack *s); // RX (ingress queue), TX worker, timer thread
 
 // ---- socket API (thin wrappers around api.h) ----
+// a TCP socket listening on any address and `port`
 int th_listen(th_stack *s, uint16_t port);
 int th_accept(th_stack *s, int listen_fd);
+// connects from local_port (0: a free one). The fd, or the error after closing the socket
 int th_connect(th_stack *s, uint16_t local_port, const char *peer_ip, uint16_t peer_port);
 long th_send(th_stack *s, int fd, const void *data, size_t len); // loops until all written or error
 long th_send_once(th_stack *s, int fd, const void *data, size_t len);
@@ -99,7 +102,8 @@ long th_recv(th_stack *s, int fd, void *buf, size_t len);
 int th_end_send(th_stack *s, int fd);
 int th_set_nagle(th_stack *s, int fd, bool enabled);
 
-// UDP: open a socket bound to `port`, send a datagram, receive one (with its source)
+// UDP: open a socket bound to any address and `port`, send a datagram, receive one (with its
+// source)
 int th_udp_open(th_stack *s, uint16_t port);
 long th_udp_sendto(
     th_stack *s, int fd, const void *data, size_t len, const char *dst_ip, uint16_t dst_port);
@@ -109,6 +113,14 @@ long th_udp_recvfrom(
 // port is ignored) and th_udp_recvfrom (the port is the identifier)
 int th_ping_open(th_stack *s, uint16_t id);
 int th_close(th_stack *s, int fd);
+
+// one call at a time, for the bind and lookup tests. ip NULL: any address
+int th_tcp_socket(th_stack *s);
+int th_udp_socket(th_stack *s);
+int th_ping_socket(th_stack *s);
+int th_bind(th_stack *s, int fd, const char *ip, uint16_t port);
+int th_sock_listen(th_stack *s, int fd, int backlog); // backlog <= 0: the default
+int th_sock_connect(th_stack *s, int fd, const char *peer_ip, uint16_t peer_port);
 
 // ---- inspection ----
 // Looks the connection up in the main and TIME_WAIT tables. Returns false if it's in neither.

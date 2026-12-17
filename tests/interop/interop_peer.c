@@ -103,9 +103,12 @@ static long send_all(int fd, const unsigned char *d, size_t n)
 
 static int echo_server(uint16_t port, int conns, int pause_s)
 {
-	int l = open_listener(stack, SOCK_TCP, port);
-	if (l < 0) {
-		fprintf(stderr, "open_listener: %d\n", l);
+	int l = open_socket(stack, SOCK_TCP);
+	int b = l < 0 ? l : socket_bind(stack, l, NULL, port);
+	if (b == 0)
+		b = socket_listen(stack, l, 0);
+	if (b < 0) {
+		fprintf(stderr, "listen: %d\n", b);
 		return 1;
 	}
 	printf("READY\n");
@@ -174,9 +177,10 @@ static int client(const char *ip, uint16_t port, size_t bytes, int conns)
 	sleep(2); // tap0 exists now: give the Linux echo server time to bind to it
 	int failures = 0;
 	for (int i = 0; i < conns; i++) {
-		int fd = tcp_connect(stack, (uint16_t)(40000 + i), port, dst);
-		if (fd < 0) {
-			fprintf(stderr, "connect: %d\n", fd);
+		int fd = open_socket(stack, SOCK_TCP);
+		int c = fd < 0 ? fd : socket_connect(stack, fd, dst, port);
+		if (c < 0) {
+			fprintf(stderr, "connect: %d\n", c);
 			return 1;
 		}
 		struct sender_args a = {.fd = fd, .data = data, .len = bytes};

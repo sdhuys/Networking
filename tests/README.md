@@ -353,6 +353,8 @@ tests/
                               length, UDP checksums
                l3             ICMP echo, Ethernet demux, IPv4 input checks, strong host, loopback,
                               UDP and ping sockets, ARP pending queue and unsolicited replies
+               socket         bind rules, the exact address before the wildcard, free ports
+                              for sockets that don't bind one, close waking blocked calls
                structures     heap, queue, packet pool and ring, socket fds, checksums, routing
                               table
                timer          the timer manager and timer_should_execute() on their own

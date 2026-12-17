@@ -1,11 +1,13 @@
 #include "tcp_listener_htable.h"
 #include "hash.h"
+#include "socket_manager.h"
 #include "tcp_listener_socket.h"
 #include <stdlib.h>
 #include <string.h>
 
-// doesn't allow specific ip listener when wildcard already exists
-// needs rework when listener ip binding is implemented
+// The table holds every bound TCP socket that isn't connected, listening or not, so that it
+// owns its address. Sockets can share a port when their addresses differ: one bound to any
+// address and others bound to specific ones. False if the address is taken.
 bool add_to_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
 				   struct tcp_ipv4_listener *listener)
 {
@@ -15,9 +17,9 @@ bool add_to_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
 
 	struct tcp_ipv4_listener_node *node = htable->buckets[hash];
 	while (node != NULL) {
-		struct tcp_ipv4_listener *bucket_lstnr = node->listener;
-		if (is_tcp_lstnr_match(
-			listener, bucket_lstnr->local_port, bucket_lstnr->local_addr)) {
+		struct tcp_ipv4_listener *other = node->listener;
+		if (other->local_port == listener->local_port
+		    && memcmp(other->local_addr, listener->local_addr, IPV4_ADDR_LEN) == 0) {
 			pthread_mutex_unlock(&htable->bucket_locks[hash]);
 			return false;
 		}
@@ -38,8 +40,8 @@ bool add_to_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
 	return true;
 }
 
-// can return wildcard listener before finding existing exact match listener
-// needs rework when listener ip binding is implemented
+// The listener for a segment to addr:port: the one listening on addr itself if there is one,
+// else one listening on any address. Sockets that are only bound don't count. Retained.
 struct tcp_ipv4_listener *query_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
 						       uint16_t port,
 						       ipv4_address_t addr)
@@ -47,19 +49,35 @@ struct tcp_ipv4_listener *query_tcp_listener_hashtable(struct tcp_ipv4_listener_
 	uint32_t hash = calc_tcp_listener_hash(port, htable);
 	pthread_mutex_t *bucket_lock = &(htable->bucket_locks[hash]);
 	pthread_mutex_lock(bucket_lock);
-	struct tcp_ipv4_listener_node *bucket_node = htable->buckets[hash];
 
-	while (bucket_node != NULL) {
-		struct tcp_ipv4_listener *listener = bucket_node->listener;
-		if (is_tcp_lstnr_match(listener, port, addr)) {
-			retain_tcp_listener(listener);
-			pthread_mutex_unlock(bucket_lock);
-			return listener;
+	struct tcp_ipv4_listener *found = NULL;
+	for (struct tcp_ipv4_listener_node *n = htable->buckets[hash]; n; n = n->next) {
+		struct tcp_ipv4_listener *l = n->listener;
+		if (l->local_port != port || atomic_load(&l->state) != TCP_SOCK_LISTENING)
+			continue;
+		if (memcmp(l->local_addr, addr, IPV4_ADDR_LEN) == 0) {
+			found = l; // the exact address wins
+			break;
 		}
-		bucket_node = bucket_node->next;
+		if (is_wildcard_addr(l->local_addr))
+			found = l;
 	}
+	if (found)
+		retain_tcp_listener(found);
 	pthread_mutex_unlock(bucket_lock);
-	return NULL;
+	return found;
+}
+
+// whether any socket in the table, bound or listening, has this port
+bool tcp_listener_port_used(struct tcp_ipv4_listener_htable *htable, uint16_t port)
+{
+	uint32_t hash = calc_tcp_listener_hash(port, htable);
+	pthread_mutex_lock(&htable->bucket_locks[hash]);
+	bool used = false;
+	for (struct tcp_ipv4_listener_node *n = htable->buckets[hash]; n && !used; n = n->next)
+		used = n->listener->local_port == port;
+	pthread_mutex_unlock(&htable->bucket_locks[hash]);
+	return used;
 }
 
 bool remove_from_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
@@ -131,10 +149,4 @@ struct tcp_ipv4_listener_htable *create_tcp_ipv4_listener_htable(size_t size)
 
 	tcp_lstnr_htable->buckets = buckets;
 	return tcp_lstnr_htable;
-}
-
-bool is_tcp_lstnr_match(struct tcp_ipv4_listener *lstnr, uint16_t loc_port, ipv4_address_t loc_addr)
-{
-	return lstnr->local_port == loc_port
-	       && (memcmp(lstnr->local_addr, loc_addr, IPV4_ADDR_LEN) == 0 || lstnr->wildcard);
 }

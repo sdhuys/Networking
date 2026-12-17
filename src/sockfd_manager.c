@@ -97,3 +97,26 @@ int get_socket_handle(struct sockfd_manager *fd_mgr, int fd, struct socket_handl
 	pthread_mutex_unlock(&fd_mgr->fds_lock);
 	return 0;
 }
+
+// Puts h in fd's place if fd still holds the socket `expected` (it may have been closed
+// meanwhile): h hands its reference to the table, and the caller gets the table's reference
+// to the old socket in old_out and must release it. -1, and nothing changes, if not.
+int replace_sock_h(struct sockfd_manager *fd_mgr,
+		   int fd,
+		   const void *expected,
+		   struct socket_handle h,
+		   struct socket_handle *old_out)
+{
+	if (fd < 0 || fd >= MAX_SOCKETS)
+		return -1;
+
+	pthread_mutex_lock(&fd_mgr->fds_lock);
+	if (fd_mgr->fd_sockets[fd].sock != expected) {
+		pthread_mutex_unlock(&fd_mgr->fds_lock);
+		return -1;
+	}
+	*old_out = fd_mgr->fd_sockets[fd];
+	fd_mgr->fd_sockets[fd] = h;
+	pthread_mutex_unlock(&fd_mgr->fds_lock);
+	return 0;
+}

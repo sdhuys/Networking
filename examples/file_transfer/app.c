@@ -9,12 +9,16 @@
 void client_app(struct stack *stack)
 {
 	ipv4_address_t server = {127, 0, 0, 1};
-	int tcp_9000 = tcp_connect(stack, 1234, 9000, server);
+	int tcp_9000 = open_socket(stack, SOCK_TCP);
 	if (tcp_9000 < 0) {
-		LOG_ERR("app",
-			"client: connect to " IPV4_FMT ":9000 failed: %d",
-			IPV4_ARGS(server),
-			tcp_9000);
+		LOG_ERR("app", "client: opening a socket failed: %d", tcp_9000);
+		return;
+	}
+	int c = socket_connect(stack, tcp_9000, server, 9000);
+	if (c < 0) {
+		LOG_ERR(
+		    "app", "client: connect to " IPV4_FMT ":9000 failed: %d", IPV4_ARGS(server), c);
+		close_socket(stack, tcp_9000);
 		return;
 	}
 	tcp_end_send(stack, tcp_9000);
@@ -45,9 +49,17 @@ void client_app(struct stack *stack)
 
 void server_app(struct stack *stack)
 {
-	int l = open_listener(stack, SOCK_TCP, 9000);
+	int l = open_socket(stack, SOCK_TCP);
 	if (l < 0) {
-		LOG_ERR("app", "server: listen on 9000 failed: %d", l);
+		LOG_ERR("app", "server: opening a socket failed: %d", l);
+		return;
+	}
+	int b = socket_bind(stack, l, NULL, 9000);
+	if (b == 0)
+		b = socket_listen(stack, l, 0);
+	if (b < 0) {
+		LOG_ERR("app", "server: listen on 9000 failed: %d", b);
+		close_socket(stack, l);
 		return;
 	}
 	int conn = accept_connection(stack, l);

@@ -57,7 +57,7 @@ bool push_q(struct queue *q, struct queue_node *n)
 
 	pthread_mutex_lock(&(q->lock));
 
-	if ((q->cap && q->count == q->cap) || q->closed) {
+	if ((q->cap && q->count >= q->cap) || q->closed) {
 		pthread_mutex_unlock(&(q->lock));
 		return false; // no retain: caller still owns n
 	}
@@ -152,9 +152,17 @@ bool q_full(struct queue *q)
 {
 
 	pthread_mutex_lock(&(q->lock));
-	bool r = q->cap && q->cap == q->count;
+	bool r = q->cap && q->count >= q->cap;
 	pthread_mutex_unlock(&(q->lock));
 	return r;
+}
+
+// a smaller cap doesn't drop what's queued: pushes fail until the count is under it again
+void set_q_cap(struct queue *q, size_t cap)
+{
+	pthread_mutex_lock(&(q->lock));
+	q->cap = cap;
+	pthread_mutex_unlock(&(q->lock));
 }
 
 // not thread safe

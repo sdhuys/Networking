@@ -150,6 +150,8 @@ struct stack *construct_stack(struct nw_interface *interfaces,
 	    TCP_WAIT_CONN_HTBLE_SIZE);
 	socket_manager->sockfd_manager = malloc(sizeof(struct sockfd_manager));
 	sockfd_manager_init(socket_manager->sockfd_manager);
+	pthread_mutex_init(&socket_manager->bind_lock, NULL);
+	socket_manager->next_ephemeral = 0;
 
 	struct icmp_context *icmp_context = malloc(sizeof(struct icmp_context));
 	icmp_context->sock_manager = socket_manager;

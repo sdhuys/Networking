@@ -85,11 +85,18 @@ pkt_result gen_interface_transmit(struct nw_layer *if_layer, struct pkt *packet)
 	return nw_if->transmit(if_cntx, nw_if, packet);
 }
 
-bool is_local_ipv4_addr(const struct nw_interface *nw_ifs, size_t count, const ipv4_address_t addr)
+// An address the stack takes in as its own, so one that sockets can bind to: an interface's
+// address, or any address on a loopback interface's network (all of 127.0.0.0/8)
+bool is_own_ipv4_addr(const struct nw_interface *nw_ifs, size_t count, const ipv4_address_t addr)
 {
-	for (size_t i = 0; i < count; i++)
-		if (memcmp(nw_ifs[i].ipv4_addr, addr, IPV4_ADDR_LEN) == 0)
+	uint32_t a, net, mask;
+	memcpy(&a, addr, IPV4_ADDR_LEN);
+	for (size_t i = 0; i < count; i++) {
+		memcpy(&net, nw_ifs[i].ipv4_addr, IPV4_ADDR_LEN);
+		memcpy(&mask, nw_ifs[i].subnet_mask, IPV4_ADDR_LEN);
+		if (a == net || ((nw_ifs[i].flags & IF_LOOPBACK) && (a & mask) == (net & mask)))
 			return true;
+	}
 	return false;
 }
 

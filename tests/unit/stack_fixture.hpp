@@ -268,7 +268,7 @@ class StackTest : public ::testing::Test
 	{
 		int fd = th_listen(st, port);
 		if (fd < 0)
-			throw std::runtime_error("open_listener failed: " + std::to_string(fd));
+			throw std::runtime_error("listen failed: " + std::to_string(fd));
 		return fd;
 	}
 
@@ -343,12 +343,12 @@ class StackTest : public ::testing::Test
 
 		auto fd = connect.wait(2000);
 		if (!fd || *fd < 0)
-			throw std::runtime_error("tcp_connect did not return a connection");
+			throw std::runtime_error("connect did not return a connection");
 		c.fd = *fd;
 		return c;
 	}
 
-	// Waits for a segment produced by another thread (e.g. tcp_connect).
+	// Waits for a segment produced by another thread (e.g. connect).
 	TcpSegment wait_out(const std::string &what, int ms = 2000)
 	{
 		for (int i = 0; i < ms; i++) {

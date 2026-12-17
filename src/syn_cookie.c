@@ -131,6 +131,7 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 	struct tcp_ipv4_conn *conn = create_init_tcp_connection(&id, listener->tcp_layer, route);
 	if (!conn)
 		return SYN_COOKIE_OUT_OF_MEMORY;
+	conn->nagle = atomic_load(&listener->nagle);
 	tcp_retain_conn(conn);
 
 	// negotiated options

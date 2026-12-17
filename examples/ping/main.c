@@ -87,8 +87,7 @@ int main(int argc, char **argv)
 	stack = stack_create(&cfg);
 	if (!stack || stack_start(stack) < 0)
 		return 2;
-	uint16_t id = (uint16_t)getpid();
-	sock = open_listener(stack, SOCK_ICMP, id);
+	sock = open_socket(stack, SOCK_ICMP); // the first send picks a free echo identifier
 	if (sock < 0) {
 		LOG_ERR("ping", "opening a ping socket failed: %d", sock);
 		return 3;

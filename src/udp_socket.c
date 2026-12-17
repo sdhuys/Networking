@@ -30,17 +30,22 @@ const struct socket_ops udp_socket_ops = {.is_snd_queued = udp_is_snd_queued,
 					  .close = udp_close_sock,
 					  .accept = NULL,
 					  .end_snd = NULL,
-					  .set_nagle = NULL};
+					  .set_nagle = NULL,
+					  .bind = udp_bind,
+					  .listen = NULL,
+					  .connect = NULL};
 
-struct udp_ipv4_socket *create_udp_socket(uint16_t port)
+// not bound yet: bind, or the first send, puts it in htable
+struct udp_ipv4_socket *create_udp_socket(struct udp_ipv4_sckt_htable *htable)
 {
 	struct udp_ipv4_socket *socket = malloc(sizeof(struct udp_ipv4_socket));
 	if (socket == NULL)
 		return NULL;
 
-	socket->local_port = port;
-	// memcpy(socket->local_addr, stack->local_address, IPV4_ADDR_LEN);
-	socket->wildcard = true;
+	socket->local_port = 0;
+	memset(socket->local_addr, 0, IPV4_ADDR_LEN);
+	atomic_init(&socket->bound, false);
+	socket->htable = htable;
 	socket->ref_count = 0;
 	socket->queued_for_snd = false;
 	struct pkt_ring_buffer *rcv_b = create_init_pkt_ring_buffer(UDP_RING_BUFF_SIZE);
@@ -57,8 +62,18 @@ void broadcast_udp_rcv_readable(struct udp_ipv4_socket *socket)
 	pthread_cond_broadcast(&socket->rcv_buffer->cond);
 }
 
+// releases the packets still in a buffer
+static void release_queued_pkts(struct pkt_ring_buffer *b)
+{
+	struct pkt *p;
+	while ((p = read_pkt_buffer(b)))
+		release_pkt(p);
+}
+
 void destroy_udp_socket(struct udp_ipv4_socket *socket)
 {
+	release_queued_pkts(socket->rcv_buffer);
+	release_queued_pkts(socket->snd_buffer);
 	pthread_mutex_destroy(&socket->lock);
 	destroy_pkt_ring_buffer(socket->rcv_buffer);
 	destroy_pkt_ring_buffer(socket->snd_buffer);
@@ -146,6 +161,10 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 	if (!req->data || req->len < 1)
 		return -2; // INVALID DATA
 
+	int b = udp_autobind(stack, socket);
+	if (b < 0)
+		return b == -1 ? -1 : -6; // CLOSED MEANWHILE, OR NO FREE PORT
+
 	req->len = req->len > UDP_MAX_PAYLOAD ? UDP_MAX_PAYLOAD : req->len;
 
 	struct pkt_ring_buffer *buffer = socket->snd_buffer;
@@ -160,16 +179,11 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 		return -5; // UNROUTABLE
 	}
 
-	struct interface_context *cntx = (struct interface_context *)stack->if_layer->context;
-	struct nw_interface *interfaces = cntx->interfaces;
-	size_t if_count = cntx->if_amount;
-	if (packet->route->type == ROUTE_LOCAL
-	    && is_local_ipv4_addr(interfaces, if_count, req->dest_ip))
-		memcpy(
-		    packet->src_ip, req->dest_ip, IPV4_ADDR_LEN); // talking to ourselves: src = dst
-	else
-		memcpy(
-		    packet->src_ip, interfaces[packet->route->nw_if_id].ipv4_addr, IPV4_ADDR_LEN);
+	if (!pick_source_addr(
+		stack, packet->route, req->dest_ip, socket->local_addr, packet->src_ip)) {
+		release_pkt(packet);
+		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
+	}
 
 	memcpy(packet->dest_ip, req->dest_ip, IPV4_ADDR_LEN);
 	packet->dest_port = req->dest_port;
@@ -193,6 +207,8 @@ ssize_t udp_read_rcv_buffer(void *s, size_t len, unsigned char *buff)
 	struct udp_ipv4_socket *socket = (struct udp_ipv4_socket *)s;
 	struct pkt_ring_buffer *rcv_buffer = socket->rcv_buffer;
 	struct pkt *pkt = read_pkt_buffer_blocking(rcv_buffer);
+	if (!pkt)
+		return -1; // CLOSED
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
 	release_pkt(pkt);
@@ -205,6 +221,8 @@ int udp_read_rcv_buffer_from(
 	struct udp_ipv4_socket *socket = (struct udp_ipv4_socket *)s;
 	struct pkt_ring_buffer *rcv_buffer = socket->rcv_buffer;
 	struct pkt *pkt = read_pkt_buffer_blocking(rcv_buffer);
+	if (!pkt)
+		return -1; // CLOSED
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
 	memcpy(addr_out, pkt->src_ip, IPV4_ADDR_LEN);
@@ -236,8 +254,73 @@ pkt_result udp_send_pkt(struct stack *stack, struct pkt *p)
 	return stack->udp_layer->send_down(stack->udp_layer, p);
 }
 
+// Under bind_lock, so that a bind on another thread can't put it back in the table. Threads
+// blocked in receive wake up and get -1, and datagrams nobody read are dropped.
 void udp_close_sock(struct stack *stack, void *s)
 {
-	struct udp_ipv4_socket *sock = (struct udp_ipv4_socket *)s;
-	remove_from_udp_hashtable(stack->sock_manager->udp_ipv4_sckt_htable, sock);
+	struct udp_ipv4_socket *socket = s;
+	pthread_mutex_t *lock = &stack->sock_manager->bind_lock;
+	pthread_mutex_lock(lock);
+	pthread_mutex_lock(&socket->lock);
+	socket->state = UDP_CLOSED;
+	pthread_mutex_unlock(&socket->lock);
+	remove_from_udp_hashtable(socket->htable, socket);
+	pthread_mutex_unlock(lock);
+
+	close_pkt_buffer(socket->rcv_buffer);
+	release_queued_pkts(socket->rcv_buffer);
+}
+
+static bool udp_port_free(void *htable, uint16_t port)
+{
+	return !udp_port_used(htable, port);
+}
+
+// caller holds socket_manager.bind_lock (which close takes too)
+static int udp_bind_locked(struct stack *stack,
+			   struct udp_ipv4_socket *socket,
+			   const unsigned char *addr,
+			   uint16_t port)
+{
+	if (socket->state == UDP_CLOSED)
+		return -1; // CLOSED MEANWHILE
+	if (atomic_load(&socket->bound))
+		return -5; // ALREADY BOUND
+
+	if (addr)
+		memcpy(socket->local_addr, addr, IPV4_ADDR_LEN);
+	if (!port)
+		port = pick_ephemeral_port(
+		    stack->sock_manager, NULL, 0, udp_port_free, socket->htable);
+	socket->local_port = port;
+	if (!port || !add_to_udp_hashtable(socket->htable, socket)) {
+		memset(socket->local_addr, 0, IPV4_ADDR_LEN); // still unbound, on any address
+		return -3;				      // ADDRESS IN USE, OR NO FREE PORT
+	}
+	atomic_store(&socket->bound, true);
+	return 0;
+}
+
+// addr NULL or 0.0.0.0: any local address. port 0: a free one (for a ping socket, a free
+// identifier)
+int udp_bind(struct stack *stack, void *s, const unsigned char *addr, uint16_t port)
+{
+	pthread_mutex_t *lock = &stack->sock_manager->bind_lock;
+	pthread_mutex_lock(lock);
+	int r = udp_bind_locked(stack, s, addr, port);
+	pthread_mutex_unlock(lock);
+	return r;
+}
+
+// before a socket's first send: binds it to any address and a free port, if it isn't bound
+int udp_autobind(struct stack *stack, struct udp_ipv4_socket *socket)
+{
+	if (atomic_load(&socket->bound))
+		return 0;
+
+	pthread_mutex_t *lock = &stack->sock_manager->bind_lock;
+	pthread_mutex_lock(lock);
+	int r = atomic_load(&socket->bound) ? 0 : udp_bind_locked(stack, socket, NULL, 0);
+	pthread_mutex_unlock(lock);
+	return r;
 }

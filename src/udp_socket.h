@@ -2,6 +2,7 @@
 #include "address_types.h"
 #include "pkt_result.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -17,13 +18,17 @@ extern const struct socket_ops udp_socket_ops;
 struct stack;
 struct pkt;
 struct send_request;
+struct udp_ipv4_sckt_htable;
 
+// A UDP or ping socket. It is in its table from bind, or its first send, until close; the
+// address and port don't change once bound is set.
 struct udp_ipv4_socket {
-	uint16_t local_port;
-	// ipv4_address_t local_addr;
-	bool wildcard;
-	struct pkt_ring_buffer *rcv_buffer; // stack writes, app consumes
-	struct pkt_ring_buffer *snd_buffer; // app writes, stack consumes
+	uint16_t local_port;	   // for a ping socket, its echo identifier
+	ipv4_address_t local_addr; // 0.0.0.0: any local address
+	atomic_bool bound;
+	struct udp_ipv4_sckt_htable *htable; // the UDP or the ping socket table
+	struct pkt_ring_buffer *rcv_buffer;  // stack writes, app consumes
+	struct pkt_ring_buffer *snd_buffer;  // app writes, stack consumes
 	udp_socket_state state;
 	uint32_t ref_count;
 	bool queued_for_snd;
@@ -34,7 +39,7 @@ struct udp_ipv4_socket {
 extern "C" {
 #endif
 
-struct udp_ipv4_socket *create_udp_socket(uint16_t port);
+struct udp_ipv4_socket *create_udp_socket(struct udp_ipv4_sckt_htable *htable);
 void destroy_udp_socket(struct udp_ipv4_socket *socket);
 void retain_udp_socket(struct udp_ipv4_socket *socket);
 void release_udp_socket(struct udp_ipv4_socket *socket);
@@ -54,6 +59,8 @@ void unlock_socket(void *s);
 struct pkt *udp_try_get_pkt(void *s);
 pkt_result udp_send_pkt(struct stack *stack, struct pkt *p);
 void udp_close_sock(struct stack *stack, void *s);
+int udp_bind(struct stack *stack, void *s, const unsigned char *addr, uint16_t port);
+int udp_autobind(struct stack *stack, struct udp_ipv4_socket *socket);
 
 #ifdef __cplusplus
 }

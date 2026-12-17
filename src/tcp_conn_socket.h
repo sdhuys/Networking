@@ -69,7 +69,8 @@ struct tcp_ipv4_conn {
 	atomic_uint ref_count;
 	tcp_connection_state state;
 	bool aborted;	  // RST sent or received
-	bool user_closed; // close() called: nobody reads again (data that arrives gets a RST)
+	bool user_closed; // close() called: nobody reads again (data that arrives gets a RST),
+			  // still send queued data
 
 	uint32_t iss; // initial Send Sequence
 	uint32_t irs; // initial Receive Sequence

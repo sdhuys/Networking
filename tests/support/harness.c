@@ -351,9 +351,31 @@ void th_start_threads(th_stack *s)
 	pthread_detach(t);
 }
 
+// opens a socket of the type and binds it to any address and port; the fd, or the error
+static int open_bound(th_stack *s, socket_type type, uint16_t port)
+{
+	int fd = open_socket(s->stack, type);
+	if (fd < 0)
+		return fd;
+	int r = socket_bind(s->stack, fd, NULL, port);
+	if (r < 0) {
+		close_socket(s->stack, fd);
+		return r;
+	}
+	return fd;
+}
+
 int th_listen(th_stack *s, uint16_t port)
 {
-	return open_listener(s->stack, SOCK_TCP, port);
+	int fd = open_bound(s, SOCK_TCP, port);
+	if (fd < 0)
+		return fd;
+	int r = socket_listen(s->stack, fd, 0);
+	if (r < 0) {
+		close_socket(s->stack, fd);
+		return r;
+	}
+	return fd;
 }
 
 int th_accept(th_stack *s, int listen_fd)
@@ -363,9 +385,17 @@ int th_accept(th_stack *s, int listen_fd)
 
 int th_connect(th_stack *s, uint16_t local_port, const char *peer_ip, uint16_t peer_port)
 {
+	int fd = local_port ? open_bound(s, SOCK_TCP, local_port) : open_socket(s->stack, SOCK_TCP);
+	if (fd < 0)
+		return fd;
 	uint8_t addr[4];
 	parse_ip(peer_ip, addr);
-	return tcp_connect(s->stack, local_port, peer_port, addr);
+	int r = socket_connect(s->stack, fd, addr, peer_port);
+	if (r < 0) {
+		close_socket(s->stack, fd);
+		return r;
+	}
+	return fd;
 }
 
 long th_send_once(th_stack *s, int fd, const void *data, size_t len)
@@ -393,7 +423,7 @@ long th_recv(th_stack *s, int fd, void *buf, size_t len)
 
 int th_udp_open(th_stack *s, uint16_t port)
 {
-	return open_listener(s->stack, SOCK_UDP, port);
+	return open_bound(s, SOCK_UDP, port);
 }
 
 long th_udp_sendto(
@@ -413,7 +443,42 @@ long th_udp_recvfrom(
 
 int th_ping_open(th_stack *s, uint16_t id)
 {
-	return open_listener(s->stack, SOCK_ICMP, id);
+	return open_bound(s, SOCK_ICMP, id);
+}
+
+int th_tcp_socket(th_stack *s)
+{
+	return open_socket(s->stack, SOCK_TCP);
+}
+
+int th_udp_socket(th_stack *s)
+{
+	return open_socket(s->stack, SOCK_UDP);
+}
+
+int th_ping_socket(th_stack *s)
+{
+	return open_socket(s->stack, SOCK_ICMP);
+}
+
+int th_bind(th_stack *s, int fd, const char *ip, uint16_t port)
+{
+	uint8_t addr[4];
+	if (ip)
+		parse_ip(ip, addr);
+	return socket_bind(s->stack, fd, ip ? addr : NULL, port);
+}
+
+int th_sock_listen(th_stack *s, int fd, int backlog)
+{
+	return socket_listen(s->stack, fd, backlog);
+}
+
+int th_sock_connect(th_stack *s, int fd, const char *peer_ip, uint16_t peer_port)
+{
+	uint8_t addr[4];
+	parse_ip(peer_ip, addr);
+	return socket_connect(s->stack, fd, addr, peer_port);
 }
 
 int th_end_send(th_stack *s, int fd)
@@ -474,6 +539,7 @@ bool th_conn_lookup(th_stack *s,
 	out->wscale_enabled = c->wscale_enabled;
 	out->in_recovery = tcp_seq_before(c->snd_buffer.snd_una, c->snd_buffer.recover);
 	out->zero_window_probing = c->is_wndw_probing;
+	out->nagle = c->nagle;
 	out->snd_used_bytes = c->snd_buffer.used_bytes;
 	out->rcv_contiguous_bytes = c->rcv_buffer.contiguous_bytes;
 	pthread_mutex_unlock(&c->lock);

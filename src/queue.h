@@ -32,6 +32,7 @@ void destroy_q(struct queue *q);
 struct queue_node *close_q(struct queue *q);
 bool push_q(struct queue *q, struct queue_node *n);
 bool q_full(struct queue *q);
+void set_q_cap(struct queue *q, size_t cap);
 struct queue_node *pop_q(struct queue *q);
 struct queue_node *pop_q_blocking(struct queue *q);
 struct queue_node *peek_q(struct queue *q);

@@ -22,6 +22,11 @@ void sockfd_free(struct sockfd_manager *fd_mgr, int fd);
 void assign_sock_h(struct sockfd_manager *fd_mgr, int fd, struct socket_handle h);
 int unassign_sock_h(struct sockfd_manager *fd_mgr, int fd, struct socket_handle *out);
 int get_socket_handle(struct sockfd_manager *fd_mgr, int fd, struct socket_handle *out);
+int replace_sock_h(struct sockfd_manager *fd_mgr,
+		   int fd,
+		   const void *expected,
+		   struct socket_handle h,
+		   struct socket_handle *old_out);
 
 #ifdef __cplusplus
 }

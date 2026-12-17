@@ -6,10 +6,10 @@
 #include "harness.h"
 
 #include "checksum.h"
+#include "fault_inject.h"
 #include "heap.h"
 #include "nw_interface.h"
 #include "queue.h"
-#include "fault_inject.h"
 #include "routing_table.h"
 #include "sockfd_manager.h"
 
@@ -523,15 +523,16 @@ TEST_F(Routes, GatewayOffEverySubnetIsRejected)
 	    << "a gateway must be reachable on a connected subnet";
 }
 
-TEST_F(Routes, LocalAddressCheckCoversEveryInterface)
+TEST_F(Routes, OwnAddressesAreTheInterfacesAndTheLoopbackRange)
 {
 	uint8_t a[4];
-	for (const char *s : {"10.0.0.2", "192.168.1.5", "127.0.0.1"}) {
+	for (const char *s :
+	     {"10.0.0.2", "192.168.1.5", "127.0.0.1", "127.0.0.2", "127.255.255.254"}) {
 		ip(s, a);
-		EXPECT_TRUE(is_local_ipv4_addr(ifs, 3, a)) << s;
+		EXPECT_TRUE(is_own_ipv4_addr(ifs, 3, a)) << s;
 	}
-	ip("10.0.0.3", a);
-	EXPECT_FALSE(is_local_ipv4_addr(ifs, 3, a));
-	ip("127.0.0.2", a);
-	EXPECT_FALSE(is_local_ipv4_addr(ifs, 3, a)) << "only exact interface addresses";
+	for (const char *s : {"10.0.0.3", "192.168.1.6", "126.255.255.255", "128.0.0.1"}) {
+		ip(s, a);
+		EXPECT_FALSE(is_own_ipv4_addr(ifs, 3, a)) << s << ": only loopback's whole network";
+	}
 }

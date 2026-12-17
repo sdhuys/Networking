@@ -2,18 +2,23 @@
 #include "address_types.h"
 #include "pkt_result.h"
 #include "socket_types.h"
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
 
+// ports that bind with port 0, autobinding and connect pick from (RFC 6335's dynamic range)
+#define EPHEMERAL_PORT_MIN 49152
+#define EPHEMERAL_PORT_COUNT 16384 // 49152-65535
+
 struct tcp_ipv4_listener_htable;
-struct tcp_ipv4_conn_htable;
 struct tcp_ipv4_conn_htable;
 struct udp_ipv4_sckt_htable;
 struct socket_h_q;
 struct sockfd_manager;
 struct stack;
 struct send_request;
+struct route;
 
 struct socket_handle {
 	void *sock;
@@ -44,7 +49,18 @@ struct socket_ops {
 	void (*close)(struct stack *stack, void *sock);
 	struct tcp_ipv4_conn *(*accept)(void *sock);
 	void (*end_snd)(void *sock);
-	void (*set_nagle)(void *sock, bool enabled); // TCP connections only
+	void (*set_nagle)(void *sock, bool enabled); // TCP
+
+	// sockets that aren't bound or connected yet (see api.h). addr: NULL for any address
+	int (*bind)(struct stack *stack, void *sock, const unsigned char *addr, uint16_t port);
+	int (*listen)(struct stack *stack, void *sock, int backlog);
+	// starts connecting: the connection is returned with two references, the fd table's
+	// and the caller's
+	int (*connect)(struct stack *stack,
+		       void *sock,
+		       const unsigned char *addr,
+		       uint16_t port,
+		       struct tcp_ipv4_conn **conn_out);
 };
 
 struct socket_manager {
@@ -55,6 +71,11 @@ struct socket_manager {
 	struct udp_ipv4_sckt_htable *icmp_ipv4_sckt_htable; // ping sockets, by echo identifier
 	struct socket_h_q *send_down_sock_q;		    // app writes, stack reads
 	struct sockfd_manager *sockfd_manager;
+
+	// held while binding, listening, starting a connect and closing an unconnected socket,
+	// so that a port is checked and taken in one step
+	pthread_mutex_t bind_lock;
+	uint32_t next_ephemeral; // under bind_lock: moves the ephemeral port search on
 };
 
 struct socket_h_q {
@@ -81,11 +102,19 @@ struct socket_handle dequeue_sock_snd_down_q(struct socket_manager *mgr);
 void release_socket(struct socket_handle sock);
 struct socket_h_q_node *dequeue_q_node(struct socket_h_q *q);
 void enqueue_socket_node(struct socket_h_q *q, struct socket_h_q_node *node);
-int create_socket_handle(struct stack *stack,
-			 socket_type type,
-			 uint16_t local_port,
-			 struct socket_handle *out);
+int create_socket_handle(struct stack *stack, socket_type type, struct socket_handle *out);
 struct socket_handle create_conn_sock_h(struct tcp_ipv4_conn *conn);
+uint16_t pick_ephemeral_port(struct socket_manager *mgr,
+			     const unsigned char *dest,
+			     uint16_t dest_port,
+			     bool (*port_free)(void *ctx, uint16_t port),
+			     void *ctx);
+bool pick_source_addr(struct stack *stack,
+		      const struct route *route,
+		      const unsigned char *dest,
+		      const unsigned char *local_addr,
+		      ipv4_address_t out);
+bool is_wildcard_addr(const unsigned char *addr);
 
 #ifdef __cplusplus
 }

@@ -48,7 +48,7 @@ pkt_result loopback_transmit(struct interface_context *ctx,
 			     struct nw_interface *nif,
 			     struct pkt *p);
 
-bool is_local_ipv4_addr(const struct nw_interface *nw_ifs, size_t count, const ipv4_address_t addr);
+bool is_own_ipv4_addr(const struct nw_interface *nw_ifs, size_t count, const ipv4_address_t addr);
 void set_nw_if_struct(struct nw_interface *nw_if,
 		      int fd,
 		      const char *if_name,

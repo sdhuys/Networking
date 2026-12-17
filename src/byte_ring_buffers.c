@@ -577,12 +577,13 @@ ssize_t blocking_read_from_rcv_buff(struct byte_reassembly_rcv_buffer *b,
 		return -1;
 	struct tcp_ipv4_conn *conn = CONTAINER_OF(b, struct tcp_ipv4_conn, rcv_buffer);
 
-	// wait for data, the peer's FIN, or a reset. All three are in the condition, so
-	// they're checked before every wait, not only after one.
-	while (b->contiguous_bytes == 0 && !b->fin_consumed && !tcp_conn_is_aborted(conn))
+	// wait for data, the peer's FIN, a reset, or our own close. All are in the condition,
+	// so they're checked before every wait, not only after one.
+	while (b->contiguous_bytes == 0 && !b->fin_consumed && !tcp_conn_is_aborted(conn)
+	       && !conn->user_closed)
 		pthread_cond_wait(&b->cond, &conn->lock);
 
-	if (tcp_conn_is_aborted(conn))
+	if (tcp_conn_is_aborted(conn) || conn->user_closed)
 		return -1;
 
 	// FIN received AND we've read everything up to the FIN

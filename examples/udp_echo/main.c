@@ -25,9 +25,10 @@ int main(void)
 	if (stack_start(stack) < 0)
 		return 2;
 
-	int fd = open_listener(stack, SOCK_UDP, ECHO_PORT);
-	if (fd < 0) {
-		LOG_ERR("udp_echo", "opening port %d failed: %d", ECHO_PORT, fd);
+	int fd = open_socket(stack, SOCK_UDP);
+	int b = fd < 0 ? fd : socket_bind(stack, fd, NULL, ECHO_PORT);
+	if (b < 0) {
+		LOG_ERR("udp_echo", "opening port %d failed: %d", ECHO_PORT, b);
 		return 3;
 	}
 	LOG_INFO("udp_echo", "echoing on " IPV4_FMT ":%d", IPV4_ARGS(cfg.stack_ip), ECHO_PORT);

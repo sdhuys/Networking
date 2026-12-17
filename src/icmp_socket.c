@@ -27,7 +27,6 @@
 
 static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct send_request *req);
 static pkt_result icmp_send_pkt(struct stack *stack, struct pkt *p);
-static void icmp_close_sock(struct stack *stack, void *s);
 
 const struct socket_ops icmp_socket_ops = {.is_snd_queued = udp_is_snd_queued,
 					   .set_snd_queued = udp_set_snd_queued,
@@ -40,10 +39,13 @@ const struct socket_ops icmp_socket_ops = {.is_snd_queued = udp_is_snd_queued,
 					   .lock = lock_socket,
 					   .try_get_pkt = udp_try_get_pkt,
 					   .send_pkt = icmp_send_pkt,
-					   .close = icmp_close_sock,
+					   .close = udp_close_sock,
 					   .accept = NULL,
 					   .end_snd = NULL,
-					   .set_nagle = NULL};
+					   .set_nagle = NULL,
+					   .bind = udp_bind,
+					   .listen = NULL,
+					   .connect = NULL};
 
 // req->data is a whole echo request, header first. The stack writes the socket's identifier
 // and the checksum into it.
@@ -61,6 +63,10 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 	    || msg[0] != ECHO_REQUEST || msg[1] != 0)
 		return -2; // INVALID DATA: only whole echo requests
 
+	int b = udp_autobind(stack, socket);
+	if (b < 0)
+		return b == -1 ? -1 : -6; // CLOSED MEANWHILE, OR NO FREE IDENTIFIER
+
 	struct pkt *p = allocate_pkt();
 	if (!p)
 		return -3; // PKT POOL EXHAUSTED
@@ -69,13 +75,10 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 		return -5; // UNROUTABLE
 	}
 
-	// the source address, as udp_write_to_snd_buffer picks it
-	struct interface_context *ic = stack->if_layer->context;
-	if (p->route->type == ROUTE_LOCAL
-	    && is_local_ipv4_addr(ic->interfaces, ic->if_amount, req->dest_ip))
-		memcpy(p->src_ip, req->dest_ip, IPV4_ADDR_LEN); // talking to ourselves: src = dst
-	else
-		memcpy(p->src_ip, ic->interfaces[p->route->nw_if_id].ipv4_addr, IPV4_ADDR_LEN);
+	if (!pick_source_addr(stack, p->route, req->dest_ip, socket->local_addr, p->src_ip)) {
+		release_pkt(p);
+		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
+	}
 	memcpy(p->dest_ip, req->dest_ip, IPV4_ADDR_LEN);
 	p->protocol = P_ICMP;
 	p->len = req->len;
@@ -101,9 +104,4 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 static pkt_result icmp_send_pkt(struct stack *stack, struct pkt *p)
 {
 	return stack->icmp_layer->send_down(stack->icmp_layer, p);
-}
-
-static void icmp_close_sock(struct stack *stack, void *s)
-{
-	remove_from_udp_hashtable(stack->sock_manager->icmp_ipv4_sckt_htable, s);
 }
