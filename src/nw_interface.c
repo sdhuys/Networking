@@ -74,8 +74,7 @@ pkt_result tap_transmit(struct interface_context *ctx, struct nw_interface *nif,
 
 pkt_result loopback_transmit(struct interface_context *ctx, struct nw_interface *nif, struct pkt *p)
 {
-	push_q(ctx->ingress_q, &p->q_node);
-	return SENT;
+	return push_q(ctx->ingress_q, &p->q_node) ? SENT : LOOPBACK_TX_INGRESS_Q_FULL;
 }
 
 pkt_result gen_interface_transmit(struct nw_layer *if_layer, struct pkt *packet)
