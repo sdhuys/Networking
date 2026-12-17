@@ -331,9 +331,10 @@ static pkt_result tcp_process_ack(struct pkt *p,
 		uint32_t prev_peer_wnd = sb->snd_wnd;
 		tcp_update_snd_wnd(conn, seg);
 
-		// peer is alive: any ACK answers our window probes
+		// peer is alive: any ACK answers our window probes and retransmissions
 		// new data acked means our retransmissions got through
 		conn->zwp_unanswered = 0;
+		conn->rto_unanswered = 0;
 		if (valid_new_ack)
 			conn->rto_timeouts = 0;
 
@@ -953,6 +954,7 @@ struct tcp_ipv4_conn *create_init_tcp_connection(struct tcp_conn_id *id,
 	conn->user_closed = false;
 	conn->rto_interval = TCP_INIT_RTO_MS;
 	conn->rto_timeouts = 0;
+	conn->rto_unanswered = 0;
 	conn->srtt8 = 0;
 	conn->rttvar4 = 0;
 	conn->rtt_measured = false;
@@ -1113,7 +1115,14 @@ void rto_callback(void *c)
 	// zero window isn't a failure: the peer is alive and ACKs
 	if (!conn->is_wndw_probing) {
 		uint8_t limit = handshake ? TCP_SYN_TIMEOUTS_MAX : TCP_DATA_TIMEOUTS_MAX;
-		if (++conn->rto_timeouts >= limit) {
+		if (conn->rto_timeouts < UINT8_MAX) // keeps growing while a zero window is answered
+			conn->rto_timeouts++;
+		conn->rto_unanswered++;
+		// if zero-window with data in flight => the peer shrank it, no persist
+		// timer running => the RTO's retransmissions are the probes, count only
+		// RTOs the peer didn't answer at all.
+		uint8_t strikes = sb->snd_wnd == 0 ? conn->rto_unanswered : conn->rto_timeouts;
+		if (strikes >= limit) {
 			LOG_WARN("tcp",
 				 CONN_FMT " no ACK after %u retransmission timeouts, aborting",
 				 CONN_ARGS(conn),

@@ -59,8 +59,9 @@ struct tcp_ipv4_conn {
 	struct byte_reassembly_rcv_buffer rcv_buffer;
 	struct byte_snd_buffer snd_buffer;
 	struct timer *rto_timer;
-	uint32_t rto_interval; // Current Retransmission Timeout value
-	uint8_t rto_timeouts;  // RTO expiries in a row without progress (snd buffer lock)
+	uint32_t rto_interval;	// Current Retransmission Timeout value
+	uint8_t rto_timeouts;	// RTO expiries in a row without progress (snd buffer lock)
+	uint8_t rto_unanswered; // RTO expiries in a row without any ACK from the peer
 
 	ipv4_address_t local_addr;
 	ipv4_address_t extern_addr;

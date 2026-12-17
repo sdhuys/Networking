@@ -512,6 +512,50 @@ TEST_F(Data, UnansweredRetransmissionsAbortTheConnection)
 	drain_out();
 }
 
+// a peer that shrinks its window below data already in flight (RFC 9293 3.8.6) is
+// alive as long as it answers: its zero-window ACKs must keep the connection from being aborted
+TEST_F(Data, PeerThatShrinksItsWindowIsNotGivenUpOn)
+{
+	uint32_t una = c.stack_nxt;
+	app_write(c, pattern(1000));
+	ASSERT_FALSE(take_data().empty());
+	c.peer_window = 0;
+	TcpSegment shrink = seg_for(c, ACK); // acknowledges nothing, window 0
+	shrink.ack = una;
+	inject(shrink);
+
+	int answered = 0;
+	for (int i = 0; i < 2400 && exists(c) && answered < 15; i++) {
+		advance(1000, 100);
+		for (auto &s : drain_out()) {
+			TcpSegment a = seg_for(c, ACK); // the peer answers whatever we send
+			a.ack = una;
+			inject(a);
+			answered++;
+			(void)s;
+		}
+	}
+	EXPECT_GE(answered, 15) << "the stack must keep sending something the peer can answer";
+	EXPECT_TRUE(exists(c)) << "aborted a connection whose peer answered every segment";
+	drain_out();
+}
+
+// ...but one that shrinks its window and then goes silent is still given up on
+TEST_F(Data, PeerThatShrinksItsWindowThenGoesSilentIsGivenUpOn)
+{
+	uint32_t una = c.stack_nxt;
+	app_write(c, pattern(1000));
+	ASSERT_FALSE(take_data().empty());
+	c.peer_window = 0;
+	TcpSegment shrink = seg_for(c, ACK);
+	shrink.ack = una;
+	inject(shrink);
+	for (int i = 0; i < 2400 && exists(c); i++)
+		advance(1000, 100);
+	EXPECT_FALSE(exists(c)) << "give up after TCP_DATA_TIMEOUTS_MAX unanswered timeouts";
+	drain_out();
+}
+
 TEST_F(Data, AckForDataNeverSentGetsAChallengeAck)
 {
 	TcpSegment s = seg_for(c, ACK);
