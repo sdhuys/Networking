@@ -335,6 +335,8 @@ static pkt_result tcp_process_ack(struct pkt *p,
 		case SYN_SENT:
 			if (valid_new_ack && (seg_ack == conn->iss + 1)) {
 				conn->snd_buffer.snd_una = seg_ack;
+				// the SYN is the only control byte queued (see ctrl_count)
+				assert(sb->ctrl_count == 1 && sb->ctrl[0].flags == TCP_SYN);
 				conn->snd_buffer.ctrl_count--;
 				if (flags & TCP_SYN)
 					tcp_set_state_locked(conn, ESTABLISHED, out_d);
@@ -350,6 +352,8 @@ static pkt_result tcp_process_ack(struct pkt *p,
 					return TCP_LSTNR_READY_Q_FULL;
 				tcp_set_state_locked(conn, ESTABLISHED, out_d);
 				conn->snd_buffer.snd_una = seg_ack;
+				// the SYN is the only control byte queued (see ctrl_count)
+				assert(sb->ctrl_count == 1 && sb->ctrl[0].flags == TCP_SYN);
 				conn->snd_buffer.ctrl_count--;
 			}
 			break;

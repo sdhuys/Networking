@@ -1,6 +1,7 @@
 #pragma once
 #include "tcp_common_types.h"
 #include "tcp_options.h"
+#include <assert.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -91,8 +92,12 @@ struct byte_snd_buffer {
 	uint32_t ca_bytes_acked; // bytes acked in congestion avoidance since cwnd last grew
 				 // (RFC 3465 byte counting); 0 whenever cwnd is set from outside
 
-	struct ctrl_seg ctrl[CTRL_BLOCKS]; // keep track of ghost bytes seqs
-	uint8_t ctrl_count;		   // 0..2
+	// Currently only one control byte at a time can be queued, either SYN or FIN, never together.
+	// Two places rely on it: the SYN is removed with ctrl_count--, and sndbuf_insert_ghost_byte puts the new entry after the
+	// data without counting a pending one. Both assert it.
+	// Keep array for potential future change where SYN and FIN can be queued at the same time (RFC allows it)
+	struct ctrl_seg ctrl[CTRL_BLOCKS];
+	uint8_t ctrl_count; // 0 or 1, see above
 };
 
 #ifdef __cplusplus
@@ -133,6 +138,8 @@ static inline void sndbuf_insert_ghost_byte(struct byte_snd_buffer *b, uint8_t f
 {
 	if ((flag != TCP_SYN && flag != TCP_FIN) || b->ctrl_count == 2)
 		return;
+	// one control byte at a time (see ctrl_count): the tail below ignores a pending one
+	assert(b->ctrl_count == 0);
 	uint32_t tail_seq = b->snd_una + (uint32_t)b->used_bytes;
 	size_t unsent_bytes = tail_seq - b->snd_nxt;
 	b->ctrl[b->ctrl_count++] = (struct ctrl_seg){.seq = b->snd_nxt + unsent_bytes,
