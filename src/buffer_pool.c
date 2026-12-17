@@ -16,11 +16,11 @@ static int top_free_index;
 static pthread_mutex_t pool_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_not_empty = PTHREAD_COND_INITIALIZER;
 static struct tcp_options tcp_opts[PKT_BUFF_POOL_SIZE];
-// A dry spell starts when an allocation finds the pool empty and ends once a quarter of the
+// A dry spell starts when an allocation finds the pool empty and ends once a sixteenth of the
 // pool is free again. One warning at each end, with the misses counted in between, instead of
 // one per failed allocation: a pool hovering at empty would otherwise warn on every packet.
 // All under pool_mutex.
-#define POOL_RECOVERED_FREE (PKT_BUFF_POOL_SIZE / 4)
+#define POOL_RECOVERED_FREE (PKT_BUFF_POOL_SIZE / 16)
 static bool pool_dry;
 static unsigned long dry_failed; // allocate_pkt() calls that returned NULL
 static unsigned long dry_waits;	 // allocate_pkt_wait() calls that had to wait
