@@ -38,6 +38,27 @@ struct PeerConn {
 	int fd = -1;		  // stack-side socket
 };
 
+// Holds every free packet of the pool, so the stack can't build a segment until refill()
+// (or the end of the scope)
+struct EmptyPool {
+	std::vector<void *> held;
+	EmptyPool()
+	{
+		while (void *p = th_pkt_alloc())
+			held.push_back(p);
+	}
+	~EmptyPool()
+	{
+		refill();
+	}
+	void refill()
+	{
+		for (void *p : held)
+			th_pkt_release(p);
+		held.clear();
+	}
+};
+
 class StackTest : public ::testing::Test
 {
       protected:

@@ -912,9 +912,12 @@ struct tcp_ipv4_conn *create_init_tcp_connection(struct tcp_conn_id *id,
 	    delayed_ack_callback, conn, tcp_retain_conn, tcp_release_conn);
 	conn->rto_timer = create_timer_owned(rto_callback, conn, tcp_retain_conn, tcp_release_conn);
 	conn->zwp_timer = create_timer_owned(zwp_callback, conn, tcp_retain_conn, tcp_release_conn);
+	conn->snd_retry_timer = create_timer_owned(
+	    snd_retry_callback, conn, tcp_retain_conn, tcp_release_conn);
 	conn->time_wait_timer = create_timer_owned(
 	    time_wait_callback, conn, tcp_retain_conn, tcp_release_conn);
-	if (!conn->del_ack_timer || !conn->rto_timer || !conn->zwp_timer || !conn->time_wait_timer)
+	if (!conn->del_ack_timer || !conn->rto_timer || !conn->zwp_timer || !conn->snd_retry_timer
+	    || !conn->time_wait_timer)
 		goto err_free_timers;
 
 	atomic_init(&conn->ref_count, 0);
@@ -963,6 +966,7 @@ err_free_timers:
 	free(conn->del_ack_timer); // free(NULL) is a no-op
 	free(conn->rto_timer);
 	free(conn->zwp_timer);
+	free(conn->snd_retry_timer);
 	free(conn->time_wait_timer);
 	destroy_byte_rcv_buffer(&conn->rcv_buffer);
 err_destroy_snd_buffer:
@@ -1046,6 +1050,24 @@ void zwp_callback(void *c)
 	p->offset = PKT_SIZE - p->len;
 
 	d.pkt_snd_now = p;
+	pthread_mutex_unlock(&conn->lock);
+	tcp_execute_deffered_work(conn, &d);
+}
+
+// the pool had no packet for a segment that was due: run the send decision again. If it
+// still gets none, tcp_try_get_pkt arms this timer again
+void snd_retry_callback(void *c)
+{
+	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)c;
+	struct tcp_context *cntx = conn->tcp_layer->context;
+	struct tcp_deferred_work d = {0};
+	pthread_mutex_lock(&conn->lock);
+	if (!timer_should_execute(cntx->timer_mgr, conn->snd_retry_timer)
+	    || conn->data_timers_cancelled) {
+		pthread_mutex_unlock(&conn->lock);
+		return;
+	}
+	d.notify_TX_snd = true;
 	pthread_mutex_unlock(&conn->lock);
 	tcp_execute_deffered_work(conn, &d);
 }
@@ -1362,6 +1384,7 @@ void tcp_execute_deffered_work(struct tcp_ipv4_conn *conn, const struct tcp_defe
 	if (d->cancel_snd_timers) {
 		cancel_timer(tmgr, conn->rto_timer);
 		cancel_timer(tmgr, conn->zwp_timer);
+		cancel_timer(tmgr, conn->snd_retry_timer);
 	}
 	if (d->cancel_del_ack)
 		cancel_timer(tmgr, conn->del_ack_timer);
@@ -1469,6 +1492,7 @@ void destroy_tcp_conn(struct tcp_ipv4_conn *conn)
 	assert(conn->del_ack_timer->node.index == NODE_NOT_IN_HEAP
 	       && conn->rto_timer->node.index == NODE_NOT_IN_HEAP
 	       && conn->zwp_timer->node.index == NODE_NOT_IN_HEAP
+	       && conn->snd_retry_timer->node.index == NODE_NOT_IN_HEAP
 	       && conn->time_wait_timer->node.index == NODE_NOT_IN_HEAP
 	       && conn->data_timers_cancelled);
 
@@ -1477,6 +1501,7 @@ void destroy_tcp_conn(struct tcp_ipv4_conn *conn)
 	free(conn->del_ack_timer);
 	free(conn->rto_timer);
 	free(conn->zwp_timer);
+	free(conn->snd_retry_timer);
 	free(conn->time_wait_timer);
 	pthread_cond_destroy(&conn->estblshd_cond);
 	pthread_mutex_destroy(&conn->lock);
@@ -1576,6 +1601,14 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	return p;
 }
 
+// No packet for a segment that's due (the pool is empty). With data in flight, its ACK or the
+// RTO runs the send decision again. With nothing in flight nothing would: the data, SYN or FIN
+// would wait for the app's next write or the peer's next segment, maybe forever
+static void tcp_retry_snd_later(struct tcp_ipv4_conn *conn)
+{
+	arm_tcp_data_timer_if_idle(conn, conn->snd_retry_timer, TCP_SND_RETRY_MS);
+}
+
 struct pkt *tcp_try_get_pkt(void *s)
 {
 	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)s;
@@ -1602,7 +1635,7 @@ struct pkt *tcp_try_get_pkt(void *s)
 			tcp_unlock_conn(conn);
 			return NULL;
 		}
-		p = create_tcp_packet(conn, rxt_seq, rxt_len);
+		p = create_tcp_packet(conn, rxt_seq, rxt_len); // no packet: the RTO is armed
 		if (p) {
 			buff->rxt_nxt += rxt_len;
 			if (conn->is_wndw_probing)
@@ -1647,6 +1680,8 @@ struct pkt *tcp_try_get_pkt(void *s)
 			p = create_tcp_packet(conn, snd_seq, len_to_reach_ctrl);
 			if (p && conn->is_wndw_probing)
 				stop_wndw_probing(conn);
+			if (!p && !in_flight)
+				tcp_retry_snd_later(conn);
 			tcp_unlock_conn(conn);
 			return p;
 		}
@@ -1686,6 +1721,8 @@ struct pkt *tcp_try_get_pkt(void *s)
 		stop_wndw_probing(conn);
 	if (p)
 		conn->sws_override = false;
+	else if (!in_flight)
+		tcp_retry_snd_later(conn);
 	tcp_unlock_conn(conn);
 
 	return p;

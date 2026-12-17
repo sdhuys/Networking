@@ -26,6 +26,7 @@ extern const struct socket_ops tcp_conn_ops;
 #define TCP_MIN_RTO_MS 200 // less than RFC's 1sec, but better for fast links (following Linux)
 #define TCP_MAX_ZWP_MS 60000
 #define TCP_SWS_OVERRIDE_MS 200 // time out to override sender side sws holds
+#define TCP_SND_RETRY_MS 50	// no packet for a segment (pool empty): try again after this
 
 #define TCP_SYN_TIMEOUTS_MAX 8	 // SYN / SYN-ACK: at least 3 minutes (RFC 9293, 3.8.3)
 #define TCP_DATA_TIMEOUTS_MAX 10 // data: at least 100 s (RFC 9293, 3.8.3)
@@ -127,6 +128,10 @@ struct tcp_ipv4_conn {
 	uint32_t zwp_interval;
 	uint8_t zwp_unanswered; // probes sent since the last ACK from the peer (snd buffer lock)
 
+	// The packet pool had no packet for a segment that was due, and nothing is in flight: no
+	// ACK or RTO will run the send decision again, so this timer does
+	struct timer *snd_retry_timer;
+
 	bool nagle; // Nagle's algorithm (RFC 9293 3.7.4); off by default, tcp_set_nagle
 
 	// TIME_WAIT, and FIN_WAIT_2 after close(): a peer whose FIN never comes would otherwise
@@ -165,6 +170,7 @@ void server_init_tcp_connection(struct tcp_ipv4_conn *conn, struct tcp_segment *
 void client_init_tcp_connection(struct tcp_ipv4_conn *conn);
 void delayed_ack_callback(void *c);
 void zwp_callback(void *c);
+void snd_retry_callback(void *c);
 void rto_callback(void *c);
 void time_wait_callback(void *c);
 void stop_wndw_probing(struct tcp_ipv4_conn *conn);

@@ -200,6 +200,35 @@ TEST_F(Handshake, ActiveOpenRefusedByRst)
 	EXPECT_FALSE(exists(c)) << "a refused connection must be removed";
 }
 
+// the SYN can't get a packet (the pool is empty) and isn't in flight, so there's no RTO
+// either: without a retry, connect would block forever
+TEST_F(Handshake, SynWaitsForAFreePacket)
+{
+	EmptyPool pool;
+	Pending<int> connect([this] { return th_connect(st, 50010, PEER_IP, 90); });
+	PeerConn c;
+	c.stack_port = 50010;
+	c.peer_port = 90;
+	for (int i = 0; i < 2000 && info(c).state != TH_SYN_SENT; i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	ASSERT_EQ(info(c).state, TH_SYN_SENT);
+	// SYN_SENT comes just before the SYN is queued: give connect time to queue it
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	expect_nothing_out("no packet for the SYN");
+	advance(500);
+	expect_nothing_out("the pool is still empty");
+
+	pool.refill();
+	advance(500);
+	TcpSegment syn = next_out("SYN");
+	EXPECT_EQ(syn.flags, SYN);
+	c = peer_for(50010, 90, syn, 7000);
+	send_synack(c);
+	auto fd = connect.wait(2000);
+	ASSERT_TRUE(fd.has_value()) << "connect still blocked";
+	EXPECT_GE(*fd, 0);
+}
+
 TEST_F(Handshake, SynRetransmittedWithBackoff)
 {
 	Pending<int> connect([this] { return th_connect(st, 50004, PEER_IP, 83); });

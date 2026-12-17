@@ -398,6 +398,24 @@ TEST_F(Data, AckOfEverythingStopsTheRto)
 	ASSERT_EQ(more.size(), 1u) << "the connection must still send new data";
 }
 
+// data written while the packet pool is empty, with nothing in flight: no ACK or RTO will
+// come to send it later. A retry timer does, and keeps trying until the pool has packets again
+TEST_F(Data, NewDataWaitsForAFreePacket)
+{
+	EmptyPool pool;
+	auto d = pattern(1000);
+	app_write(c, d);
+	expect_nothing_out("no packet for the data");
+	advance(500);
+	expect_nothing_out("the pool is still empty");
+
+	pool.refill();
+	advance(500);
+	auto segs = take_data(); // the RTO may have resent it since
+	ASSERT_FALSE(segs.empty()) << "sent with no write or segment to set it off";
+	EXPECT_EQ(segs[0].payload, d);
+}
+
 TEST_F(Data, ThreeDupAcksTriggerFastRetransmit)
 {
 	app_write(c, pattern(10 * 1400));

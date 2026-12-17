@@ -162,6 +162,23 @@ TEST_F(Close, FinIsRetransmittedUntilAcked)
 	expect_nothing_out("FIN acked");
 }
 
+// the FIN can't get a packet (the pool is empty) and nothing is in flight: a retry timer sends
+// it once the pool has packets again
+TEST_F(Close, FinWaitsForAFreePacket)
+{
+	EmptyPool pool;
+	ASSERT_EQ(end_send(), 0);
+	expect_nothing_out("no packet for the FIN");
+	advance(500);
+	expect_nothing_out("the pool is still empty");
+
+	pool.refill();
+	advance(500);
+	expect_fin();
+	peer_send(c, ACK);
+	EXPECT_EQ(info(c).state, TH_FIN_WAIT_2);
+}
+
 TEST_F(Close, FinAfterQueuedDataIsSentLast)
 {
 	auto d = pattern(5000);
