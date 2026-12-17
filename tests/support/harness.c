@@ -262,7 +262,7 @@ int th_inject(th_stack *s, const uint8_t *frame, size_t len)
 		memcpy(p->data, frame, len);
 	p->offset = 0;
 	p->len = len;
-	p->if_index = 0; // arrived on test0, as read_from_interface marks frames from tap0
+	p->meta.if_index = 0; // arrived on test0, as read_from_interface marks frames from tap0
 	capture_rx(s, 0, frame, len);
 	struct nw_layer *ifl = s->stack->if_layer;
 	pkt_result r = ifl->rcv_up(ifl, p);
@@ -282,7 +282,7 @@ bool th_enqueue_ingress(th_stack *s, const uint8_t *frame, size_t len)
 		memcpy(p->data, frame, len);
 	p->offset = 0;
 	p->len = len;
-	p->if_index = 0;
+	p->meta.if_index = 0;
 	struct interface_context *ic = (struct interface_context *)s->stack->if_layer->context;
 	capture_rx(s, 0, frame, len);
 	bool ok = push_q(ic->ingress_q, &p->q_node); // the queue takes its own reference
@@ -569,6 +569,27 @@ void th_pkt_retain(void *p)
 void th_pkt_release(void *p)
 {
 	release_pkt((struct pkt *)p);
+}
+
+void th_pkt_scribble(void *p)
+{
+	struct pkt *pkt = p;
+	pkt->offset = 0x5a5a;
+	pkt->len = 0x5a5a;
+	pkt->q_node.nxt = (struct queue_node *)0x5a5a;
+	memset(&pkt->meta, 0x5a, sizeof(pkt->meta));
+}
+
+bool th_pkt_is_fresh(void *p)
+{
+	struct pkt *pkt = p;
+	struct pkt_meta fresh;
+	memset(&fresh, 0, sizeof(fresh));
+	fresh.if_index = IF_INDEX_UNSET;
+
+	return pkt->offset == 0 && pkt->len == 0 && atomic_load(&pkt->ref_count) == 1
+	       && pkt->q_node.nxt == Q_NODE_UNLINKED
+	       && memcmp(&pkt->meta, &fresh, sizeof(fresh)) == 0;
 }
 
 void *th_ring_create(size_t capacity)

@@ -15,7 +15,6 @@ static struct pkt *free_pkt_stack[PKT_BUFF_POOL_SIZE];
 static int top_free_index;
 static pthread_mutex_t pool_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_not_empty = PTHREAD_COND_INITIALIZER;
-static struct tcp_options tcp_opts[PKT_BUFF_POOL_SIZE];
 // A dry spell starts when an allocation finds the pool empty and ends once a sixteenth of the
 // pool is free again. One warning at each end, with the misses counted in between, instead of
 // one per failed allocation: a pool hovering at empty would otherwise warn on every packet.
@@ -43,7 +42,6 @@ void init_buffer_pool()
 
 	for (int i = 0; i < PKT_BUFF_POOL_SIZE; i++) {
 		pkt_pool[i].data = buffer_pool[i];
-		pkt_pool[i].tcp_options = &tcp_opts[i];
 		pkt_pool[i].ref_count = 0;
 		free_pkt_stack[i] = &pkt_pool[i];
 		pkt_pool[i].pool_index = i;
@@ -54,12 +52,17 @@ void init_buffer_pool()
 	pthread_mutex_unlock(&pool_mutex);
 }
 
+// A packet leaves the pool with nothing from its previous use: no metadata (tcp options
+// included), an empty buffer view and one reference
 static void init_allocated_pkt(struct pkt *p)
 {
-	p->ref_count = 1;
-	p->route = NULL;
-	memset(p->tcp_options, 0, sizeof(*p->tcp_options));
+	p->offset = 0;
+	p->len = 0;
+	atomic_init(&p->ref_count, 1);
 	p->q_node.nxt = Q_NODE_UNLINKED;
+	// memset, not a compound literal: it zeroes the padding too, so tests can compare bytes
+	memset(&p->meta, 0, sizeof(p->meta));
+	p->meta.if_index = IF_INDEX_UNSET;
 }
 
 // blocks until a packet is free, only for interface reader thread

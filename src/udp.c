@@ -19,8 +19,8 @@ uint16_t calc_udp_checksum(struct udp_header *header, struct pkt *packet);
 pkt_result send_udp_down(struct nw_layer *self, struct pkt *packet)
 {
 	struct udp_header *header = (struct udp_header *)(packet->data + packet->offset);
-	header->dest_port = htons(packet->dest_port);
-	header->src_port = htons(packet->src_port);
+	header->dest_port = htons(packet->meta.dest_port);
+	header->src_port = htons(packet->meta.src_port);
 	header->length = htons(packet->len);
 	header->checksum = 0;
 	uint16_t checksum = calc_udp_checksum(header, packet);
@@ -48,10 +48,12 @@ pkt_result receive_udp_up(struct nw_layer *self, struct pkt *packet)
 			return UDP_CHECKSUM_ERROR;
 
 	struct udp_context *context = (struct udp_context *)self->context;
-	packet->dest_port = ntohs(header->dest_port);
-	packet->src_port = ntohs(header->src_port);
+	packet->meta.dest_port = ntohs(header->dest_port);
+	packet->meta.src_port = ntohs(header->src_port);
 	struct udp_ipv4_socket *socket = query_udp_hashtable(
-	    context->sock_manager->udp_ipv4_sckt_htable, packet->dest_port, packet->dest_ip);
+	    context->sock_manager->udp_ipv4_sckt_htable,
+	    packet->meta.dest_port,
+	    packet->meta.dest_ip);
 
 	if (socket == NULL)
 		return UDP_PORT_NO_LISTENER;
@@ -69,8 +71,8 @@ uint16_t calc_udp_checksum(struct udp_header *header, struct pkt *packet)
 	    .len = header->length, // Already in network byte order
 	    .padding = 0,
 	    .protocol = P_UDP};
-	memcpy(pseudo_h.dest_ip, packet->dest_ip, IPV4_ADDR_LEN);
-	memcpy(pseudo_h.src_ip, packet->src_ip, IPV4_ADDR_LEN);
+	memcpy(pseudo_h.dest_ip, packet->meta.dest_ip, IPV4_ADDR_LEN);
+	memcpy(pseudo_h.src_ip, packet->meta.src_ip, IPV4_ADDR_LEN);
 
 	struct checksum_chunk chunks[2] = {
 	    {.data = &pseudo_h, .len = sizeof(struct ipv4_pseudo_header)},

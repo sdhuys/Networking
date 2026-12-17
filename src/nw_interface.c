@@ -6,6 +6,7 @@
 #include "nw_layer.h"
 #include "pkt.h"
 #include <arpa/inet.h>
+#include <assert.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -31,7 +32,7 @@ void read_from_interface(struct nw_layer *if_layer)
 		}
 		packet->len = (size_t)nread;
 		packet->offset = 0;
-		packet->if_index = 0;
+		packet->meta.if_index = 0;
 		push_q(interface_context->ingress_q, &packet->q_node);
 		release_pkt(packet);
 	}
@@ -81,7 +82,8 @@ pkt_result gen_interface_transmit(struct nw_layer *if_layer, struct pkt *packet)
 {
 	struct interface_context *if_cntx = (struct interface_context *)if_layer->context;
 	struct nw_interface *nw_interfaces = if_cntx->interfaces;
-	struct nw_interface *nw_if = &nw_interfaces[packet->if_index];
+	assert(packet->meta.if_index != IF_INDEX_UNSET);
+	struct nw_interface *nw_if = &nw_interfaces[packet->meta.if_index];
 	return nw_if->transmit(if_cntx, nw_if, packet);
 }
 

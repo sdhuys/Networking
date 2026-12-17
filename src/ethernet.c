@@ -18,9 +18,10 @@ pkt_result receive_frame_up(struct nw_layer *self, struct pkt *packet)
 
 	struct ethernet_header *header = (struct ethernet_header *)(packet->data + packet->offset);
 
-	assert(!packet->route || packet->route->type == ROUTE_LOCAL);
+	assert(!packet->meta.route || packet->meta.route->type == ROUTE_LOCAL);
+	assert(packet->meta.if_index != IF_INDEX_UNSET);
 
-	if (!relevant_destination_mac(header->dest_mac, self, packet->if_index)) {
+	if (!relevant_destination_mac(header->dest_mac, self, packet->meta.if_index)) {
 		return FRAME_TARGET_NOT_RELEVANT;
 	}
 
@@ -53,9 +54,10 @@ pkt_result send_frame_down(struct nw_layer *self, struct pkt *packet)
 	struct ethernet_context *context = (struct ethernet_context *)self->context;
 	struct nw_interface *interfaces = context->nw_ifs;
 
-	header->ethertype = packet->ethertype;
-	memcpy(header->dest_mac, packet->dest_mac, MAC_ADDR_LEN);
-	memcpy(header->src_mac, &interfaces[packet->if_index].mac_addr, MAC_ADDR_LEN);
+	assert(packet->meta.if_index != IF_INDEX_UNSET);
+	header->ethertype = packet->meta.ethertype;
+	memcpy(header->dest_mac, packet->meta.dest_mac, MAC_ADDR_LEN);
+	memcpy(header->src_mac, &interfaces[packet->meta.if_index].mac_addr, MAC_ADDR_LEN);
 
 	return self->downs[0]->send_down(self->downs[0], packet);
 }

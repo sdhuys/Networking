@@ -135,6 +135,11 @@ void *th_pkt_alloc(void); // NULL if the pool is empty
 unsigned th_pkt_refcount(void *p);
 void th_pkt_retain(void *p);
 void th_pkt_release(void *p);
+void th_pkt_scribble(void *p); // fills all of its metadata (tcp options included) with junk
+// true if p carries nothing from a previous use: metadata all zero apart from if_index
+// IF_INDEX_UNSET (compared byte for byte, so a new field in struct pkt_meta is covered too),
+// empty buffer view, one reference and an unlinked queue node
+bool th_pkt_is_fresh(void *p);
 void *th_ring_create(size_t capacity); // NULL unless capacity is a power of two
 bool th_ring_write(void *ring, void *p);
 void *th_ring_read(void *ring); // NULL if empty

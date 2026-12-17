@@ -151,7 +151,7 @@ pkt_result receive_arp_up(struct nw_layer *self, struct pkt *packet)
 
 	if (op == ARP_REQUEST) {
 		struct nw_interface *interfaces = cntx->nw_ifs;
-		uint32_t if_index = packet->if_index;
+		uint32_t if_index = packet->meta.if_index;
 		ipv4_address_t local_ip_addr;
 		memcpy(local_ip_addr, &interfaces[if_index].ipv4_addr, IPV4_ADDR_LEN);
 		mac_address_t local_mac_addr;
@@ -205,7 +205,7 @@ void flush_q(struct nw_layer *self, struct pkt **pkts, size_t count, mac_address
 	struct nw_layer *eth = self->downs[0];
 	for (size_t i = 0; i < count; i++) {
 		struct pkt *p = pkts[i];
-		memcpy(&p->dest_mac, mac, MAC_ADDR_LEN);
+		memcpy(&p->meta.dest_mac, mac, MAC_ADDR_LEN);
 		eth->send_down(eth, p);
 		release_pkt(p); // the queue's reference
 	}
@@ -284,7 +284,7 @@ void inc_arp_request_to_reply(struct pkt *packet,
 			      struct arp_data *header,
 			      mac_address_t requested_address)
 {
-	memcpy(packet->dest_mac, header->src_mac, header->hw_addr_len);
+	memcpy(packet->meta.dest_mac, header->src_mac, header->hw_addr_len);
 
 	header->operation = htons(ARP_REPLY);
 	memcpy(header->target_mac, header->src_mac, header->hw_addr_len);
@@ -306,9 +306,9 @@ struct pkt *create_arp_request_for(struct nw_layer *self, ipv4_address_t target_
 	size_t arp_sz = sizeof(struct arp_data);
 	pkt->offset = eth_sz;
 	pkt->len = eth_sz + arp_sz;
-	pkt->if_index = if_index;
+	pkt->meta.if_index = if_index;
 
-	memcpy(pkt->dest_mac, IPV4_BROADCAST_MAC, MAC_ADDR_LEN);
+	memcpy(pkt->meta.dest_mac, IPV4_BROADCAST_MAC, MAC_ADDR_LEN);
 
 	struct arp_context *arp_context = (struct arp_context *)self->context;
 	struct arp_data *arp = (struct arp_data *)(pkt->data + pkt->offset);
@@ -333,7 +333,7 @@ struct pkt *create_arp_request_for(struct nw_layer *self, ipv4_address_t target_
 
 pkt_result send_arp_down(struct nw_layer *self, struct pkt *packet)
 {
-	packet->ethertype = htons(ARP);
+	packet->meta.ethertype = htons(ARP);
 	packet->offset -= sizeof(struct ethernet_header);
 	packet->len += sizeof(struct ethernet_header);
 	pkt_result r = self->downs[0]->send_down(self->downs[0], packet);

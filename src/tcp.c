@@ -30,7 +30,7 @@ pkt_result send_tcp_down(struct nw_layer *self, struct pkt *packet)
 {
 #ifdef STACK_FAULT_INJECTION
 	if (fault_drop_tx()) {
-		LOG_DEBUG("tcp", "fault injection: dropped seq=%u", packet->tcp_seq);
+		LOG_DEBUG("tcp", "fault injection: dropped seq=%u", packet->meta.tcp_seq);
 		return SENT;
 	}
 #endif
@@ -40,22 +40,22 @@ pkt_result send_tcp_down(struct nw_layer *self, struct pkt *packet)
 
 	// write timestamp here so we don't include time packet was in TX queue
 	// still incorrectly times ARP resolution time (write value at ETH layer?)
-	if (packet->tcp_options->ts_present) {
-		packet->tcp_options->tsval = now_ms_32();
+	if (packet->meta.tcp_options.ts_present) {
+		packet->meta.tcp_options.tsval = now_ms_32();
 	}
 
-	if (packet->tcp_options->length > 0) {
+	if (packet->meta.tcp_options.length > 0) {
 		unsigned char *opt_buff = (unsigned char *)(header) + sizeof(*header);
-		tcp_serialize_options(opt_buff, packet->tcp_options);
+		tcp_serialize_options(opt_buff, &packet->meta.tcp_options);
 	}
 
-	header->dest_port = htons(packet->dest_port);
-	header->src_port = htons(packet->src_port);
-	header->seq_num = htonl(packet->tcp_seq);
-	header->ack_num = htonl(packet->tcp_ack);
-	header->window = htons(packet->rcv_window);
-	header->flags = packet->tcp_flags;
-	header->data_offset = ((sizeof(*header) + packet->tcp_options->length) / 4) << 4;
+	header->dest_port = htons(packet->meta.dest_port);
+	header->src_port = htons(packet->meta.src_port);
+	header->seq_num = htonl(packet->meta.tcp_seq);
+	header->ack_num = htonl(packet->meta.tcp_ack);
+	header->window = htons(packet->meta.rcv_window);
+	header->flags = packet->meta.tcp_flags;
+	header->data_offset = ((sizeof(*header) + packet->meta.tcp_options.length) / 4) << 4;
 	header->checksum = 0;
 	header->checksum = htons(calc_tcp_checksum(packet));
 
@@ -94,8 +94,8 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 
 	struct tcp_context *context = (struct tcp_context *)self->context;
 	struct socket_manager *mgr = context->socket_manager;
-	packet->dest_port = ntohs(header->dest_port);
-	packet->src_port = ntohs(header->src_port);
+	packet->meta.dest_port = ntohs(header->dest_port);
+	packet->meta.src_port = ntohs(header->src_port);
 	packet->offset += tcp_header_len;
 	packet->len -= tcp_header_len;
 
@@ -105,9 +105,10 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 				  .payload = packet->data + packet->offset,
 				  .payload_len = packet->len};
 
-	struct tcp_conn_id id = {.extern_port = packet->src_port, .loc_port = packet->dest_port};
-	memcpy(id.extern_addr, packet->src_ip, IPV4_ADDR_LEN);
-	memcpy(id.loc_addr, packet->dest_ip, IPV4_ADDR_LEN);
+	struct tcp_conn_id id = {.extern_port = packet->meta.src_port,
+				 .loc_port = packet->meta.dest_port};
+	memcpy(id.extern_addr, packet->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(id.loc_addr, packet->meta.dest_ip, IPV4_ADDR_LEN);
 
 	// query established connections (including half-opens)
 	struct tcp_ipv4_conn *conn = query_tcp_conn_hashtable(mgr->tcp_ipv4_conn_htable, &id);
@@ -127,7 +128,7 @@ pkt_result receive_tcp_up(struct nw_layer *self, struct pkt *packet)
 
 	// if neither, find listener
 	struct tcp_ipv4_listener *lstnr = query_tcp_listener_hashtable(
-	    mgr->tcp_ipv4_listener_htable, packet->dest_port, packet->dest_ip);
+	    mgr->tcp_ipv4_listener_htable, packet->meta.dest_port, packet->meta.dest_ip);
 
 	if (lstnr != NULL) {
 		// NO TCP_CONNECTION_SOCKET OBJECT EXISTS YET:
@@ -194,34 +195,34 @@ pkt_result tcp_fast_reply_syn_cookie(struct tcp_ipv4_listener *listener,
 		return COOKIE_CANNOT_ENCODE_MSS;
 
 	struct nw_layer *tcp = listener->tcp_layer;
-	packet->tcp_seq = generate_syn_cookie_iss(listener, seg, packet);
+	packet->meta.tcp_seq = generate_syn_cookie_iss(listener, seg, packet);
 	uint32_t incoming_seq = ntohl(seg->header->seq_num);
 
 	init_reply_packet_from_incoming(packet, seg);
-	packet->tcp_flags = TCP_SYN | TCP_ACK;
-	packet->tcp_ack = incoming_seq + 1; // drop data in SYN, peer will resend
-	packet->rcv_window = 0xFFFF;
+	packet->meta.tcp_flags = TCP_SYN | TCP_ACK;
+	packet->meta.tcp_ack = incoming_seq + 1; // drop data in SYN, peer will resend
+	packet->meta.rcv_window = 0xFFFF;
 
 	// options: MSS and SACK encoded in cookie, can be used
-	packet->tcp_options->mss_present = true;
+	packet->meta.tcp_options.mss_present = true;
 	struct routing_table *table = ((struct tcp_context *)(tcp->context))->routing_tbl;
-	if (!get_route(table, packet->dest_ip, &packet->route))
+	if (!get_route(table, packet->meta.dest_ip, &packet->meta.route))
 		return SYN_COOKIE_UNROUTABLE;
-	packet->tcp_options->mss = tcp_calc_rcv_mss(packet->route);
+	packet->meta.tcp_options.mss = tcp_calc_rcv_mss(packet->meta.route);
 
-	packet->tcp_options->sack_permitted = seg->options->sack_permitted;
+	packet->meta.tcp_options.sack_permitted = seg->options->sack_permitted;
 
 	// wscale and timestamps lost
-	packet->tcp_options->wscale_present = false;
-	packet->tcp_options->ts_present = false;
+	packet->meta.tcp_options.wscale_present = false;
+	packet->meta.tcp_options.ts_present = false;
 
-	packet->len = sizeof(*seg->header) + calc_tcp_options_len(packet->tcp_options);
+	packet->len = sizeof(*seg->header) + calc_tcp_options_len(&packet->meta.tcp_options);
 	packet->offset = PKT_SIZE - packet->len;
 	LOG_DEBUG("tcp",
 		  "listen queue full on port %u, SYN cookie to " IPV4_FMT ":%u",
-		  packet->src_port,
-		  IPV4_ARGS(packet->dest_ip),
-		  packet->dest_port);
+		  packet->meta.src_port,
+		  IPV4_ARGS(packet->meta.dest_ip),
+		  packet->meta.dest_port);
 	return tcp->send_down(tcp, packet);
 }
 
@@ -237,26 +238,26 @@ void tcp_build_rst_reply(struct pkt *packet, struct tcp_segment *seg)
 	packet->offset = PKT_SIZE - sizeof(*seg->header);
 
 	if (seg->header->flags & TCP_ACK) {
-		packet->tcp_flags = TCP_RST;
-		packet->tcp_seq = incoming_ack;
-		packet->tcp_ack = 0;
+		packet->meta.tcp_flags = TCP_RST;
+		packet->meta.tcp_seq = incoming_ack;
+		packet->meta.tcp_ack = 0;
 	} else {
-		packet->tcp_flags = TCP_RST | TCP_ACK;
-		packet->tcp_seq = 0;
-		packet->tcp_ack = incoming_seq + seg_seq_len(seg);
+		packet->meta.tcp_flags = TCP_RST | TCP_ACK;
+		packet->meta.tcp_seq = 0;
+		packet->meta.tcp_ack = incoming_seq + seg_seq_len(seg);
 	}
 }
 
 // recycle incoming packet
 void init_reply_packet_from_incoming(struct pkt *pkt, const struct tcp_segment *seg)
 {
-	pkt->dest_port = ntohs(seg->header->src_port);
-	pkt->src_port = ntohs(seg->header->dest_port);
+	pkt->meta.dest_port = ntohs(seg->header->src_port);
+	pkt->meta.src_port = ntohs(seg->header->dest_port);
 
 	ipv4_address_t tmp;
-	memcpy(tmp, pkt->dest_ip, IPV4_ADDR_LEN);
-	memcpy(pkt->dest_ip, pkt->src_ip, IPV4_ADDR_LEN);
-	memcpy(pkt->src_ip, tmp, IPV4_ADDR_LEN);
+	memcpy(tmp, pkt->meta.dest_ip, IPV4_ADDR_LEN);
+	memcpy(pkt->meta.dest_ip, pkt->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(pkt->meta.src_ip, tmp, IPV4_ADDR_LEN);
 }
 
 // nonsonsical combinations regardsless of listener or connection state
@@ -281,8 +282,8 @@ uint16_t calc_tcp_checksum(struct pkt *packet)
 {
 	struct ipv4_pseudo_header pseudo_h = {
 	    .len = htons(packet->len), .padding = 0, .protocol = P_TCP};
-	memcpy(pseudo_h.dest_ip, packet->dest_ip, IPV4_ADDR_LEN);
-	memcpy(pseudo_h.src_ip, packet->src_ip, IPV4_ADDR_LEN);
+	memcpy(pseudo_h.dest_ip, packet->meta.dest_ip, IPV4_ADDR_LEN);
+	memcpy(pseudo_h.src_ip, packet->meta.src_ip, IPV4_ADDR_LEN);
 
 	struct checksum_chunk chunks[2] = {
 	    {.data = &pseudo_h, .len = sizeof(pseudo_h)},

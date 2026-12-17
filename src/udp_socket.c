@@ -178,22 +178,22 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 		return -3; // PKT POOL EXHAUSTED
 
 	packet->len = req->len;
-	if (!get_route(cntxt->routing_table, req->dest_ip, &packet->route)) {
+	if (!get_route(cntxt->routing_table, req->dest_ip, &packet->meta.route)) {
 		release_pkt(packet);
 		return -5; // UNROUTABLE
 	}
 
 	if (!pick_source_addr(
-		stack, packet->route, req->dest_ip, socket->local_addr, packet->src_ip)) {
+		stack, packet->meta.route, req->dest_ip, socket->local_addr, packet->meta.src_ip)) {
 		release_pkt(packet);
 		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
 	}
 
-	memcpy(packet->dest_ip, req->dest_ip, IPV4_ADDR_LEN);
-	packet->dest_port = req->dest_port;
-	packet->src_port = socket->local_port;
+	memcpy(packet->meta.dest_ip, req->dest_ip, IPV4_ADDR_LEN);
+	packet->meta.dest_port = req->dest_port;
+	packet->meta.src_port = socket->local_port;
 	packet->offset = PKT_SIZE - req->len;
-	packet->protocol = P_UDP;
+	packet->meta.protocol = P_UDP;
 	memcpy((packet->data + packet->offset), req->data, req->len);
 	packet->len += sizeof(struct udp_header);
 	packet->offset -= sizeof(struct udp_header);
@@ -229,8 +229,8 @@ int udp_read_rcv_buffer_from(
 		return -1; // CLOSED
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
-	memcpy(addr_out, pkt->src_ip, IPV4_ADDR_LEN);
-	memcpy(port_out, &pkt->src_port, sizeof(uint16_t));
+	memcpy(addr_out, pkt->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(port_out, &pkt->meta.src_port, sizeof(uint16_t));
 	release_pkt(pkt);
 	return copy_len;
 }

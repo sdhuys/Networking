@@ -44,7 +44,7 @@ uint32_t generate_syn_cookie_iss(struct tcp_ipv4_listener *listener,
 
 	uint64_t block = syn_cookie_block_now();
 	uint32_t hash = hash_syncookie(
-	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, block);
+	    p->meta.dest_ip, p->meta.src_ip, listener->local_port, seg->header->src_port, block);
 
 	// remember when we last sent a cookie (+1: 0 means never)
 	// only store when new block, avoid constant writes of same value during SYN floods
@@ -111,8 +111,11 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 	// reconstruct the original full timestamp used during generation.
 	uint64_t original_t_full = now_t_full - delta_t;
 
-	uint32_t expected_hash = hash_syncookie(
-	    p->dest_ip, p->src_ip, listener->local_port, seg->header->src_port, original_t_full);
+	uint32_t expected_hash = hash_syncookie(p->meta.dest_ip,
+						p->meta.src_ip,
+						listener->local_port,
+						seg->header->src_port,
+						original_t_full);
 
 	if (received_hash != expected_hash)
 		return TCP_SYN_COOKIE_INVALID;
@@ -122,8 +125,8 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 
 	struct tcp_conn_id id = {.loc_port = listener->local_port,
 				 .extern_port = ntohs(seg->header->src_port)};
-	memcpy(id.extern_addr, p->src_ip, IPV4_ADDR_LEN);
-	memcpy(id.loc_addr, p->dest_ip, IPV4_ADDR_LEN);
+	memcpy(id.extern_addr, p->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(id.loc_addr, p->meta.dest_ip, IPV4_ADDR_LEN);
 	struct tcp_context *ctx = (struct tcp_context *)listener->tcp_layer->context;
 	struct route *route;
 	get_route(ctx->routing_tbl, id.extern_addr, &route); // set to NULL if no route

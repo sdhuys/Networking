@@ -47,9 +47,9 @@ pkt_result receive_ipv4_up(struct nw_layer *self, struct pkt *packet)
 	if (more_fragments || (offset != 0))
 		return IP_FRAGMENTATION_NOT_SUPPORTED;
 
-	if (!relevant_destination_ip(header->dest_ip, self, packet->if_index))
+	if (!relevant_destination_ip(header->dest_ip, self, packet->meta.if_index))
 		return IP_DEST_NOT_RELEVANT;
-	if (martian_source(header->src_ip, header->dest_ip, self, packet->if_index))
+	if (martian_source(header->src_ip, header->dest_ip, self, packet->meta.if_index))
 		return IP_MARTIAN_SOURCE;
 
 	// limited broadcast for UDP only
@@ -57,11 +57,11 @@ pkt_result receive_ipv4_up(struct nw_layer *self, struct pkt *packet)
 	    && header->protocol != P_UDP)
 		return IP_BROADCAST_NOT_UDP;
 
-	memcpy(packet->src_ip, header->src_ip, IPV4_ADDR_LEN);
-	memcpy(packet->dest_ip, header->dest_ip, IPV4_ADDR_LEN);
+	memcpy(packet->meta.src_ip, header->src_ip, IPV4_ADDR_LEN);
+	memcpy(packet->meta.dest_ip, header->dest_ip, IPV4_ADDR_LEN);
 	packet->offset += header_len;
 	packet->len = total_len - header_len;
-	packet->protocol = header->protocol;
+	packet->meta.protocol = header->protocol;
 	switch (header->protocol) {
 	case P_ICMP:
 		return pass_up_to_layer(self, ICMP_NAME, packet);
@@ -76,7 +76,7 @@ pkt_result receive_ipv4_up(struct nw_layer *self, struct pkt *packet)
 
 pkt_result send_ipv4_down(struct nw_layer *self, struct pkt *packet)
 {
-	packet->ethertype = htons(IPV4);
+	packet->meta.ethertype = htons(IPV4);
 
 	struct ipv4_context *ipv4_cntxt = (struct ipv4_context *)self->context;
 	struct nw_layer *arp_layer = ipv4_cntxt->arp_layer;
@@ -86,15 +86,15 @@ pkt_result send_ipv4_down(struct nw_layer *self, struct pkt *packet)
 
 	// TCP connections store its own route and copy it to pkt metadata
 	// to avoid route lookups for every tcp segment sent out
-	if (!packet->route) {
-		if (!get_route(route_tbl, packet->dest_ip, &packet->route)) {
+	if (!packet->meta.route) {
+		if (!get_route(route_tbl, packet->meta.dest_ip, &packet->meta.route)) {
 			// should relay ICMP Destination Unreachable to UDP or TCP
 			return IP_NO_ROUTE_FOUND;
 		}
 	}
 
-	packet->if_index = packet->route->nw_if_id;
-	struct nw_interface *nw_if = &ipv4_cntxt->nw_ifs[packet->if_index];
+	packet->meta.if_index = packet->meta.route->nw_if_id;
+	struct nw_interface *nw_if = &ipv4_cntxt->nw_ifs[packet->meta.if_index];
 
 	// Write header
 	struct ipv4_header *header = (struct ipv4_header *)(packet->data + packet->offset);
@@ -106,20 +106,20 @@ pkt_result send_ipv4_down(struct nw_layer *self, struct pkt *packet)
 
 	// Loopback!
 	if (nw_if->flags & IF_NOARP) {
-		memcpy(packet->dest_mac, nw_if->mac_addr, MAC_ADDR_LEN);
+		memcpy(packet->meta.dest_mac, nw_if->mac_addr, MAC_ADDR_LEN);
 		return self->downs[0]->send_down(self->downs[0], packet);
 	}
 
 	// Prepare MAC metadata for lower layer
-	unsigned char *next_hop = (packet->route->type == ROUTE_VIA)
-				      ? (unsigned char *)&packet->route->gateway
-				      : packet->dest_ip;
+	unsigned char *next_hop = (packet->meta.route->type == ROUTE_VIA)
+				      ? (unsigned char *)&packet->meta.route->gateway
+				      : packet->meta.dest_ip;
 
 	pthread_mutex_lock(&arp_tbl->lock);
 	struct arp_table_node *n = query_arp_table(arp_tbl, next_hop);
 	bool send_request = false;
 	if (!n) {
-		n = insert_incomplete_for_ip(arp_tbl, next_hop, packet->if_index);
+		n = insert_incomplete_for_ip(arp_tbl, next_hop, packet->meta.if_index);
 		send_request = n != NULL; // if insertion failed, don't send request
 	}
 	pkt_result r;
@@ -127,7 +127,7 @@ pkt_result send_ipv4_down(struct nw_layer *self, struct pkt *packet)
 	if (!n)
 		r = ARP_TABLE_FULL; // at the moment arp table unbounded, reached on malloc failure
 	else if (n->status == ARP_REACHABLE) {
-		memcpy(packet->dest_mac, n->mac_addr, MAC_ADDR_LEN); // copy while protected
+		memcpy(packet->meta.dest_mac, n->mac_addr, MAC_ADDR_LEN); // copy while protected
 		send_now = true;
 	} else {
 		r = add_pkt_to_q(arp_tbl, n, packet);
@@ -140,7 +140,7 @@ pkt_result send_ipv4_down(struct nw_layer *self, struct pkt *packet)
 
 	if (send_request) {
 		struct pkt *arp_req_pkt = create_arp_request_for(
-		    arp_layer, next_hop, packet->route->nw_if_id);
+		    arp_layer, next_hop, packet->meta.route->nw_if_id);
 		if (arp_req_pkt) {
 			send_arp_down(arp_layer, arp_req_pkt);
 			release_pkt(arp_req_pkt);
@@ -159,9 +159,9 @@ void write_ipv4_header(struct ipv4_header *header, struct pkt *packet)
 	header->id = 0; // can be 0 since we don't allow fragmentation
 	header->flags_fragment_offset = htons(1 << 14); // DO NOT FRAGMENT
 	header->ttl = IPV4_TTL_DEFAULT;
-	header->protocol = packet->protocol;
-	memcpy(header->src_ip, packet->src_ip, IPV4_ADDR_LEN);
-	memcpy(header->dest_ip, packet->dest_ip, IPV4_ADDR_LEN);
+	header->protocol = packet->meta.protocol;
+	memcpy(header->src_ip, packet->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(header->dest_ip, packet->meta.dest_ip, IPV4_ADDR_LEN);
 	header->header_checksum = 0;
 	header->header_checksum = calc_ipv4_checksum(header, IPV4_HEADER_NO_OPTIONS_LEN);
 }

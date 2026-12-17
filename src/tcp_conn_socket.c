@@ -120,10 +120,10 @@ static void tcp_reset_conn_locked(struct tcp_ipv4_conn *conn,
 {
 	if (p) {
 		write_pkt_tcp_general_metadata(conn, p);
-		p->tcp_seq = seq;
-		p->tcp_flags = TCP_RST | TCP_ACK;
+		p->meta.tcp_seq = seq;
+		p->meta.tcp_flags = TCP_RST | TCP_ACK;
 		p->len = sizeof(struct tcp_header_no_options)
-			 + calc_tcp_options_len(p->tcp_options);
+			 + calc_tcp_options_len(&p->meta.tcp_options);
 		p->offset = PKT_SIZE - p->len;
 		d->pkt_snd_now = p;
 		retain_pkt(p); // d->pkt_snd_now's reference, released upon execution
@@ -1045,15 +1045,16 @@ void zwp_callback(void *c)
 	}
 
 	write_pkt_tcp_general_metadata(conn, p);
-	p->tcp_flags = TCP_ACK;
-	p->tcp_seq = probe_seq;
+	p->meta.tcp_flags = TCP_ACK;
+	p->meta.tcp_seq = probe_seq;
 
 	// one byte the peer already has (snd_una - 1): it's outside the window, so the peer drops
 	// it and answers with an ACK carrying its window
 	size_t data_offset = PKT_SIZE - 1;
 	p->data[data_offset] = 0;
 
-	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(p->tcp_options) + 1;
+	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(&p->meta.tcp_options)
+		 + 1;
 	p->offset = PKT_SIZE - p->len;
 
 	d.pkt_snd_now = p;
@@ -1243,7 +1244,7 @@ void delayed_ack_callback(void *c)
 void tcp_create_ack_reply(struct pkt *p, struct tcp_ipv4_conn *conn, struct tcp_deferred_work *d)
 {
 	write_pkt_tcp_general_metadata(conn, p);
-	p->tcp_flags = TCP_ACK;
+	p->meta.tcp_flags = TCP_ACK;
 
 	// set SACK
 	if (conn->sack_enabled) {
@@ -1252,14 +1253,14 @@ void tcp_create_ack_reply(struct pkt *p, struct tcp_ipv4_conn *conn, struct tcp_
 
 		size_t n = 0;
 		if (buff->dsack_pending) {
-			p->tcp_options->sacks[n++] = buff->dsack;
+			p->meta.tcp_options.sacks[n++] = buff->dsack;
 			buff->dsack_pending = false; // reported only once
 		}
-		n += rcv_buff_choose_sack_blocks(buff, p->tcp_options->sacks + n, max - n);
-		p->tcp_options->sack_block_count = n;
+		n += rcv_buff_choose_sack_blocks(buff, p->meta.tcp_options.sacks + n, max - n);
+		p->meta.tcp_options.sack_block_count = n;
 	}
 
-	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(p->tcp_options);
+	p->len = sizeof(struct tcp_header_no_options) + calc_tcp_options_len(&p->meta.tcp_options);
 	p->offset = PKT_SIZE - p->len;
 	conn->ack_pending = false;
 	struct tcp_context *ctx = (struct tcp_context *)conn->tcp_layer->context;
@@ -1271,10 +1272,10 @@ void tcp_create_ack_reply(struct pkt *p, struct tcp_ipv4_conn *conn, struct tcp_
 
 void tcp_init_packet_addresses(struct pkt *pkt, struct tcp_ipv4_conn *conn)
 {
-	pkt->src_port = conn->local_port;
-	pkt->dest_port = conn->extern_port;
-	memcpy(pkt->src_ip, conn->local_addr, IPV4_ADDR_LEN);
-	memcpy(pkt->dest_ip, conn->extern_addr, IPV4_ADDR_LEN);
+	pkt->meta.src_port = conn->local_port;
+	pkt->meta.dest_port = conn->extern_port;
+	memcpy(pkt->meta.src_ip, conn->local_addr, IPV4_ADDR_LEN);
+	memcpy(pkt->meta.dest_ip, conn->extern_addr, IPV4_ADDR_LEN);
 }
 
 // write addressing + tcp seq, window and timestamp echo (+ write conn->last_ack_sent)
@@ -1285,30 +1286,30 @@ void tcp_init_packet_addresses(struct pkt *pkt, struct tcp_ipv4_conn *conn)
 void write_pkt_tcp_general_metadata(struct tcp_ipv4_conn *conn, struct pkt *p)
 {
 	tcp_init_packet_addresses(p, conn);
-	p->tcp_seq = conn->snd_buffer.snd_nxt; // create_tcp_packet sets its own
-	p->tcp_ack = conn->rcv_buffer.rcv_nxt;
-	conn->last_ack_sent = p->tcp_ack;
+	p->meta.tcp_seq = conn->snd_buffer.snd_nxt; // create_tcp_packet sets its own
+	p->meta.tcp_ack = conn->rcv_buffer.rcv_nxt;
+	conn->last_ack_sent = p->meta.tcp_ack;
 
-	p->rcv_window = tcp_rcv_wnd_field(&conn->rcv_buffer);
-	p->route = conn->route;
-	p->protocol = P_TCP;
-	p->tcp_flags = 0;
+	p->meta.rcv_window = tcp_rcv_wnd_field(&conn->rcv_buffer);
+	p->meta.route = conn->route;
+	p->meta.protocol = P_TCP;
+	p->meta.tcp_flags = 0;
 
 	// only timestamp is general option
 	// SACK in pure fast_send_pure_ack
 	// MSS and wscale, SACK permitted in handshake
 	if (conn->ts_enabled) {
-		p->tcp_options->ts_present = true;
-		p->tcp_options->tsecr = conn->ts_recent;
+		p->meta.tcp_options.ts_present = true;
+		p->meta.tcp_options.tsecr = conn->ts_recent;
 	}
 
 	// general settings, can be overwritten in handshake or pure acks
 	// no negotiations
-	p->tcp_options->mss_present = false;
-	p->tcp_options->sack_permitted = false;
-	p->tcp_options->wscale_present = false;
+	p->meta.tcp_options.mss_present = false;
+	p->meta.tcp_options.sack_permitted = false;
+	p->meta.tcp_options.wscale_present = false;
 	// no sack blocks
-	p->tcp_options->sack_block_count = 0;
+	p->meta.tcp_options.sack_block_count = 0;
 }
 
 // sets new state and wake waiters, hand a passively opened connection to its listener.
@@ -1526,7 +1527,7 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	if (!p)
 		return NULL;
 	write_pkt_tcp_general_metadata(conn, p);
-	p->tcp_seq = (uint32_t)seq;
+	p->meta.tcp_seq = (uint32_t)seq;
 
 	size_t payload_len = seq_len;
 
@@ -1534,38 +1535,38 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	for (uint8_t i = 0; i < b->ctrl_count; i++)
 		if (tcp_seq_after_eq(b->ctrl[i].seq, seq)
 		    && tcp_seq_before(b->ctrl[i].seq, seq + seq_len)) {
-			p->tcp_flags |= b->ctrl[i].flags;
+			p->meta.tcp_flags |= b->ctrl[i].flags;
 			payload_len--;
 		}
 
 	if (conn->state != SYN_SENT)
-		p->tcp_flags |= TCP_ACK;
+		p->meta.tcp_flags |= TCP_ACK;
 
 	// never send window value scaled in a SYN
-	if (p->tcp_flags & TCP_SYN) {
+	if (p->meta.tcp_flags & TCP_SYN) {
 		uint32_t bytes = conn->rcv_buffer.rcv_wnd;
-		p->rcv_window = bytes > TCP_WND_FIELD_MAX ? TCP_WND_FIELD_MAX : bytes;
+		p->meta.rcv_window = bytes > TCP_WND_FIELD_MAX ? TCP_WND_FIELD_MAX : bytes;
 	}
 
 	// add handshake options
 	if (conn->state == SYN_SENT || conn->state == SYN_RECEIVED) {
 		if (conn->wscale_enabled) {
-			p->tcp_options->wscale_present = true;
-			p->tcp_options->wscale = conn->rcv_buffer.rcv_wscale;
+			p->meta.tcp_options.wscale_present = true;
+			p->meta.tcp_options.wscale = conn->rcv_buffer.rcv_wscale;
 		}
-		p->tcp_options->mss_present = true;
-		p->tcp_options->mss = conn->rcv_mss;
+		p->meta.tcp_options.mss_present = true;
+		p->meta.tcp_options.mss = conn->rcv_mss;
 		if (conn->sack_enabled)
-			p->tcp_options->sack_permitted = true;
+			p->meta.tcp_options.sack_permitted = true;
 	}
 	if (conn->ts_enabled)
-		p->tcp_options->ts_present = true;
+		p->meta.tcp_options.ts_present = true;
 
 	// SACK blocks only in pure ACKs!
 
 	// write data to packet buffer
 	p->len = payload_len + sizeof(struct tcp_header_no_options)
-		 + calc_tcp_options_len(p->tcp_options);
+		 + calc_tcp_options_len(&p->meta.tcp_options);
 
 	if (p->len + sizeof(struct ipv4_header) + sizeof(struct ethernet_header) > PKT_SIZE) {
 		assert(!"TCP segment larger than packet buffer");
@@ -1576,7 +1577,7 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 	p->offset = PKT_SIZE - p->len;
 	size_t data_offset = PKT_SIZE - payload_len;
 	// a SYN occupies the first sequence number, data follows it
-	uint32_t data_seq = (uint32_t)seq + ((p->tcp_flags & TCP_SYN) ? 1 : 0);
+	uint32_t data_seq = (uint32_t)seq + ((p->meta.tcp_flags & TCP_SYN) ? 1 : 0);
 	read_from_snd_buff(&conn->snd_buffer, data_seq, p->data + data_offset, payload_len);
 
 	////////////////// DO THIS AFTER ATUALLY SENDING THE PACKET ?!!!//////////////
@@ -1598,7 +1599,7 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 		sb->snd_nxt += seq_len;
 	}
 	struct tcp_context *cntx = (struct tcp_context *)conn->tcp_layer->context;
-	if ((p->tcp_flags & TCP_ACK) && conn->ack_pending) {
+	if ((p->meta.tcp_flags & TCP_ACK) && conn->ack_pending) {
 		conn->ack_pending = false;
 		cancel_timer(cntx->timer_mgr, conn->del_ack_timer);
 	}

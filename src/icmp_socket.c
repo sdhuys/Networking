@@ -70,17 +70,18 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 	struct pkt *p = allocate_pkt();
 	if (!p)
 		return -3; // PKT POOL EXHAUSTED
-	if (!get_route(stack->routing_table, req->dest_ip, &p->route)) {
+	if (!get_route(stack->routing_table, req->dest_ip, &p->meta.route)) {
 		release_pkt(p);
 		return -5; // UNROUTABLE
 	}
 
-	if (!pick_source_addr(stack, p->route, req->dest_ip, socket->local_addr, p->src_ip)) {
+	if (!pick_source_addr(
+		stack, p->meta.route, req->dest_ip, socket->local_addr, p->meta.src_ip)) {
 		release_pkt(p);
 		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
 	}
-	memcpy(p->dest_ip, req->dest_ip, IPV4_ADDR_LEN);
-	p->protocol = P_ICMP;
+	memcpy(p->meta.dest_ip, req->dest_ip, IPV4_ADDR_LEN);
+	p->meta.protocol = P_ICMP;
 	p->len = req->len;
 	p->offset = PKT_SIZE - req->len;
 

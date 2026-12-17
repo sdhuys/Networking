@@ -25,11 +25,11 @@ static pkt_result deliver_echo_reply(struct nw_layer *self, struct pkt *packet)
 	const unsigned char *msg = packet->data + packet->offset;
 	uint16_t id = (uint16_t)(msg[4] << 8 | msg[5]);
 	struct udp_ipv4_socket *sock = query_udp_hashtable(
-	    ctx->sock_manager->icmp_ipv4_sckt_htable, id, packet->dest_ip);
+	    ctx->sock_manager->icmp_ipv4_sckt_htable, id, packet->meta.dest_ip);
 	if (!sock)
 		return ICMP_ECHO_REPLY_NO_SOCKET;
 
-	packet->src_port = id; // what receive_from reports as the port
+	packet->meta.src_port = id; // what receive_from reports as the port
 	pkt_result r = write_up_to_rcv_buffer(sock, packet);
 	release_udp_socket(sock);
 	return r == UDP_WRITTEN_TO_RCV_BUFF ? ICMP_ECHO_REPLY_RCVD : r;
@@ -63,10 +63,10 @@ pkt_result receive_icmp_up(struct nw_layer *self, struct pkt *packet)
 void echo_request_to_reply(struct pkt *packet, struct icmp_header *header)
 {
 	ipv4_address_t temp;
-	memcpy(temp, packet->dest_ip, IPV4_ADDR_LEN);
-	memcpy(packet->dest_ip, packet->src_ip, IPV4_ADDR_LEN);
-	memcpy(packet->src_ip, temp, IPV4_ADDR_LEN);
-	packet->protocol = P_ICMP;
+	memcpy(temp, packet->meta.dest_ip, IPV4_ADDR_LEN);
+	memcpy(packet->meta.dest_ip, packet->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(packet->meta.src_ip, temp, IPV4_ADDR_LEN);
+	packet->meta.protocol = P_ICMP;
 	header->type = 0;
 	header->code = 0;
 	header->checksum = 0;

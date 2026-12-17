@@ -224,6 +224,19 @@ TEST(PacketPool, RetainAndReleaseCountReferences)
 	EXPECT_EQ(th_pool_free_count(), before) << "last release returns it";
 }
 
+// an allocated packet carries nothing from its previous use
+TEST(PacketPool, AllocatedPacketHasNoStaleMetadata)
+{
+	void *p = th_pkt_alloc();
+	ASSERT_NE(p, nullptr);
+	th_pkt_scribble(p);
+	th_pkt_release(p);
+	void *q = th_pkt_alloc(); // the pool is a stack: it hands back the packet just freed
+	ASSERT_EQ(q, p);
+	EXPECT_TRUE(th_pkt_is_fresh(q));
+	th_pkt_release(q);
+}
+
 // ------------------------------------------------------------------ the fake drop generator
 
 // the seed picks which sends are dropped: the same seed repeats the same drops, another seed

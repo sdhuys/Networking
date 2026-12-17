@@ -43,8 +43,8 @@ pkt_result tcp_server_open_new_connection(struct tcp_ipv4_listener *lstnr,
 {
 	struct tcp_conn_id id = {.loc_port = lstnr->local_port,
 				 .extern_port = ntohs(seg->header->src_port)};
-	memcpy(id.extern_addr, pkt->src_ip, IPV4_ADDR_LEN);
-	memcpy(id.loc_addr, pkt->dest_ip, IPV4_ADDR_LEN);
+	memcpy(id.extern_addr, pkt->meta.src_ip, IPV4_ADDR_LEN);
+	memcpy(id.loc_addr, pkt->meta.dest_ip, IPV4_ADDR_LEN);
 
 	struct tcp_context *ctx = (struct tcp_context *)lstnr->tcp_layer->context;
 	struct route *route;
