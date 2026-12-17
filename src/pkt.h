@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PKT_SIZE ((MAX_ETH_FRAME_SIZE / 64) + 1) * 64 // make it a multiple of 64
+#define PKT_SIZE (((MAX_ETH_FRAME_SIZE / 64) + 1) * 64) // make it a multiple of 64
 
 struct pkt {
 	unsigned char *data;

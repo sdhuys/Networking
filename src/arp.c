@@ -110,7 +110,7 @@ void arp_retry_callback(void *arg)
 			  ARP_MAX_RETRIES + 1,
 			  n->pending_packets_count);
 		remove_arp_tbl_node(n);
-		pthread_mutex_unlock(&n->table->lock);
+		pthread_mutex_unlock(&table->lock);
 		return;
 	}
 	n->retries++;
