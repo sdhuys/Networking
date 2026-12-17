@@ -83,6 +83,10 @@ const char *pkt_result_name(pkt_result r)
 		return "IP_HDR_TRANSPORT_PROT_NOT_SUPPORTED";
 	case IP_NO_ROUTE_FOUND:
 		return "IP_NO_ROUTE_FOUND";
+	case IP_MARTIAN_SOURCE:
+		return "IP_MARTIAN_SOURCE";
+	case IP_BROADCAST_NOT_UDP:
+		return "IP_BROADCAST_NOT_UDP";
 	case ICMP_HEADER_MALFORMED:
 		return "ICMP_HEADER_MALFORMED";
 	case ICMP_CHECKSUM_ERROR:

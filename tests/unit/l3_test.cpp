@@ -196,6 +196,101 @@ TEST_F(L3, UnknownProtocolIsDroppedQuietly)
 	EXPECT_TRUE(take_raw_frames().empty());
 }
 
+// ------------------------------------------------------------------ broadcast and martians
+
+// a SYN to the limited broadcast address gets nothing back: no RST (RFC 1122 4.2.3.10), and no
+// SYN-ACK from a listener either. Before, the RST came from 255.255.255.255
+TEST_F(L3, TcpToBroadcastGetsNoAnswer)
+{
+	int l = th_listen(st, 9000);
+	ASSERT_GE(l, 0);
+	for (uint16_t port : {9000, 9001}) { // a listener, and a closed port
+		TcpSegment syn;
+		syn.src_mac = peer_mac;
+		syn.dst_mac = Mac{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+		syn.src_ip = ip(PEER_IP);
+		syn.dst_ip = ip("255.255.255.255");
+		syn.src_port = 40000;
+		syn.dst_port = port;
+		syn.seq = 1000;
+		syn.flags = SYN;
+		syn.window = 65535;
+		inject_frame(build(syn));
+		EXPECT_TRUE(take_raw_frames().empty()) << "SYN to broadcast, port " << port;
+	}
+	th_close(st, l);
+}
+
+// a ping to broadcast is ignored (RFC 1122 3.2.2.6 allows it, and it's Linux's default). Before,
+// it was answered from 255.255.255.255, which must never be a source (RFC 1122 3.2.1.3)
+TEST_F(L3, PingToBroadcastIsIgnored)
+{
+	auto f = build_icmp_echo(peer_mac,
+				 Mac{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+				 ip(PEER_IP),
+				 ip("255.255.255.255"),
+				 8,
+				 0x1234,
+				 7,
+				 pattern(8));
+	inject_frame(f);
+	EXPECT_TRUE(take_raw_frames().empty());
+}
+
+// RFC 1122 3.2.1.3: a packet from an address that can't be a sender is silently dropped. Before,
+// a ping "from" the subnet's broadcast address made the stack ARP for it to send the reply
+TEST_F(L3, MartianSourcesAreDropped)
+{
+	int l = th_listen(st, 9000);
+	ASSERT_GE(l, 0);
+	for (const char *src : {"0.0.0.0",
+				"0.1.2.3",
+				"255.255.255.255",
+				"224.0.0.1",
+				"240.0.0.1",
+				"10.0.0.255", // test0's subnet broadcast
+				"127.0.0.1",  // loopback's range, on the wire
+				STACK_IP}) {  // our own address, on the wire
+		inject_frame(build_icmp_echo(
+		    peer_mac, stack_mac, ip(src), ip(STACK_IP), 8, 0x1234, 7, pattern(8)));
+		TcpSegment syn;
+		syn.src_mac = peer_mac;
+		syn.dst_mac = stack_mac;
+		syn.src_ip = ip(src);
+		syn.dst_ip = ip(STACK_IP);
+		syn.src_port = 40000;
+		syn.dst_port = 9000;
+		syn.seq = 1000;
+		syn.flags = SYN;
+		syn.window = 65535;
+		inject_frame(build(syn));
+		EXPECT_TRUE(take_raw_frames().empty()) << "ping and SYN from " << src;
+		th_conn_info i{};
+		EXPECT_FALSE(th_conn_lookup(st, 9000, src, 40000, &i))
+		    << "a connection was started for " << src;
+	}
+	th_close(st, l);
+}
+
+// the one exception, as in Linux: 0.0.0.0 to the limited broadcast address is a host that
+// doesn't know its address yet (a DHCP client), so a UDP server can still hear it
+TEST_F(L3, UdpFromZeroToBroadcastIsDelivered)
+{
+	int u = th_udp_open(st, 6702);
+	auto f = build_udp(peer_mac,
+			   Mac{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+			   ip("0.0.0.0"),
+			   ip("255.255.255.255"),
+			   68,
+			   6702,
+			   {1, 2, 3});
+	inject_frame(f);
+	auto got = udp_read(u, 2000);
+	ASSERT_TRUE(got.has_value());
+	EXPECT_EQ(*got, (std::vector<uint8_t>{1, 2, 3}));
+	th_close(st, u);
+}
+
 // ------------------------------------------------------------------ UDP sockets
 
 TEST_F(L3, DatagramsAreDemultiplexedByPort)

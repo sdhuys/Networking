@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool martian_source(const ipv4_address_t src,
+			   const ipv4_address_t dest,
+			   struct nw_layer *self,
+			   size_t nw_if_indx);
+
 pkt_result receive_ipv4_up(struct nw_layer *self, struct pkt *packet)
 {
 	if (packet->len < sizeof(struct ipv4_header))
@@ -44,6 +49,13 @@ pkt_result receive_ipv4_up(struct nw_layer *self, struct pkt *packet)
 
 	if (!relevant_destination_ip(header->dest_ip, self, packet->if_index))
 		return IP_DEST_NOT_RELEVANT;
+	if (martian_source(header->src_ip, header->dest_ip, self, packet->if_index))
+		return IP_MARTIAN_SOURCE;
+
+	// limited broadcast for UDP only
+	if (memcmp(header->dest_ip, IPV4_BROADCAST_IP, IPV4_ADDR_LEN) == 0
+	    && header->protocol != P_UDP)
+		return IP_BROADCAST_NOT_UDP;
 
 	memcpy(packet->src_ip, header->src_ip, IPV4_ADDR_LEN);
 	memcpy(packet->dest_ip, header->dest_ip, IPV4_ADDR_LEN);
@@ -152,6 +164,43 @@ void write_ipv4_header(struct ipv4_header *header, struct pkt *packet)
 	memcpy(header->dest_ip, packet->dest_ip, IPV4_ADDR_LEN);
 	header->header_checksum = 0;
 	header->header_checksum = calc_ipv4_checksum(header, IPV4_HEADER_NO_OPTIONS_LEN);
+}
+
+// RFC 1122 3.2.1.3: drop, silently, a packet whose source can't be a real sender. Answering it
+// would send the reply to a broadcast or multicast address, or to ourselves
+static bool martian_source(const ipv4_address_t src,
+			   const ipv4_address_t dest,
+			   struct nw_layer *self,
+			   size_t nw_if_indx)
+{
+	struct ipv4_context *cntx = (struct ipv4_context *)self->context;
+	struct nw_interface *nw_if = &cntx->nw_ifs[nw_if_indx];
+
+	// 0/8, never a real sender, except 0.0.0.0 to the limited broadcast
+	// address is a host that doesn't know its address yet (a DHCP client)
+	if (src[0] == 0)
+		return !(src[1] == 0 && src[2] == 0 && src[3] == 0
+			 && memcmp(dest, IPV4_BROADCAST_IP, IPV4_ADDR_LEN) == 0);
+
+	// multicast (224/4), reserved (240/4) and the limited broadcast address
+	if (src[0] >= 224)
+		return true;
+
+	if (nw_if->flags & IF_LOOPBACK)
+		return false; // loopback carries our own addresses, as both source and destination
+
+	// from the wire: never one of our own addresses, nor the loopback range (127/8)
+	if (is_own_ipv4_addr(cntx->nw_ifs, cntx->if_count, src))
+		return true;
+
+	// nor this interface's subnet broadcast address (= the address
+	// whose network part matches the interface's and whose host part is all ones) 
+	// (not on a /31 or /32: no broadcast there)
+	uint32_t a, net, mask;
+	memcpy(&a, src, IPV4_ADDR_LEN);
+	memcpy(&net, nw_if->ipv4_addr, IPV4_ADDR_LEN);
+	memcpy(&mask, nw_if->subnet_mask, IPV4_ADDR_LEN);
+	return ntohl(mask) < 0xFFFFFFFE && (a & mask) == (net & mask) && (a | mask) == 0xFFFFFFFF;
 }
 
 // strong host model, interface only accepts packets addressed to its own ip address
