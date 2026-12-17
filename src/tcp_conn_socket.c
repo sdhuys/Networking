@@ -305,9 +305,9 @@ static pkt_result tcp_process_ack(struct pkt *p,
 	struct timer_manager *tmgr = ctx->timer_mgr;
 
 	// RFC 5961 5.2: an ACK further below SND.UNA than the largest window the peer ever
-	// offered is very unlikely from the peer. Most likely a blind attacker guessing an in-window
-	// sequence number: challenge ACK, and the caller drops the whole segment, data and FIN
-	// included
+	// offered is very unlikely from the peer. Most likely a blind attacker guessing an
+	// in-window sequence number: challenge ACK, and the caller drops the whole segment, data
+	// and FIN included
 	if (tcp_seq_before(seg_ack, snd_una - conn->snd_buffer.max_snd_wnd))
 		return tcp_send_ratelimited_ack(p, conn, out_d, false)
 			   ? TCP_ACK_TOO_OLD
