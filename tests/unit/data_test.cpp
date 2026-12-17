@@ -504,6 +504,48 @@ TEST_F(Data, AckForDataNeverSentGetsAChallengeAck)
 	EXPECT_EQ(info(c).state, TH_ESTABLISHED);
 }
 
+// RFC 9293 3.10.7.4: in a synchronized state a segment without the ACK bit is dropped and
+// nothing is sent back, so neither its data nor its FIN is taken
+TEST_F(Data, SegmentWithoutAckIsDropped)
+{
+	uint32_t rcv_nxt = info(c).rcv_nxt;
+	TcpSegment d = seg_for(c, PSH);
+	d.payload = pattern(100);
+	inject(d);
+	inject(seg_for(c, FIN));
+	expect_nothing_out("a segment without ACK gets no reply");
+	EXPECT_EQ(info(c).rcv_nxt, rcv_nxt) << "neither the data nor the FIN was taken";
+	EXPECT_EQ(info(c).state, TH_ESTABLISHED);
+
+	peer_send(c, ACK | PSH, pattern(100));
+	EXPECT_EQ(app_read(c, 100), pattern(100)) << "the same data with an ACK is taken";
+}
+
+// RFC 5961 5.2: an ACK further below SND.UNA than the largest window the peer ever offered
+// can't come from the peer: challenge ACK, and the whole segment is dropped, data included.
+// Without this, a blind attacker needs only an in-window sequence number to inject data.
+// An ACK only a little below SND.UNA is just old, and its data is still taken.
+TEST_F(Data, AckFarBelowSndUnaDropsTheSegment)
+{
+	uint32_t rcv_nxt = info(c).rcv_nxt;
+	TcpSegment far = seg_for(c, ACK | PSH);
+	far.ack = c.stack_nxt - (1u << 30); // 1 GB below
+	far.payload = pattern(100);
+	inject(far);
+	TcpSegment a = next_out("challenge ACK (RFC 5961 5.2)");
+	EXPECT_EQ(a.flags, ACK);
+	EXPECT_EQ(a.ack, c.peer_nxt) << "the data was not taken";
+	EXPECT_EQ(info(c).rcv_nxt, rcv_nxt);
+
+	TcpSegment old = seg_for(c, ACK | PSH);
+	old.ack = c.stack_nxt - 10;
+	old.payload = pattern(100, 2);
+	inject(old);
+	c.peer_nxt += 100;
+	EXPECT_EQ(app_read(c, 100), pattern(100, 2))
+	    << "an old ACK within the window keeps its data";
+}
+
 // Found by the Linux interop run (echo server, 20 MB transfer): the stack's receive window
 // was 0, Linux kept probing it, and Linux's ACKs for the stack's data were ignored, so both
 // sides waited forever. After a probe, Linux's ACKs carry seq = rcv_nxt + probe length,

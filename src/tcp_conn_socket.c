@@ -304,6 +304,15 @@ static pkt_result tcp_process_ack(struct pkt *p,
 	struct tcp_context *ctx = (struct tcp_context *)conn->tcp_layer->context;
 	struct timer_manager *tmgr = ctx->timer_mgr;
 
+	// RFC 5961 5.2: an ACK further below SND.UNA than the largest window the peer ever
+	// offered is very unlikely from the peer. Most likely a blind attacker guessing an in-window
+	// sequence number: challenge ACK, and the caller drops the whole segment, data and FIN
+	// included
+	if (tcp_seq_before(seg_ack, snd_una - conn->snd_buffer.max_snd_wnd))
+		return tcp_send_ratelimited_ack(p, conn, out_d, false)
+			   ? TCP_ACK_TOO_OLD
+			   : TCP_CHALLENGE_ACK_SUPPRESSED;
+
 	bool valid_new_ack = tcp_seq_after(seg_ack, snd_una)
 			     && tcp_seq_before_eq(seg_ack, snd_next);
 	bool dupe_ack = (seg_ack == snd_una);
@@ -753,12 +762,24 @@ pkt_result process_tcp_segment(struct pkt *p,
 				   ? SYN_CHALL_ACK_SENT
 				   : TCP_CHALLENGE_ACK_SUPPRESSED;
 
-		// ACK processing
-		if (flags & TCP_ACK) {
-			pkt_result ack_r = tcp_process_ack(p, seg, conn, out_d, true);
-			if (ack_r != TCP_ACK_PROCESSED)
-				return ack_r;
+		// RFC 9293 3.10.7.4: without the ACK bit the segment is dropped, data and FIN
+		// included
+		if (!(flags & TCP_ACK))
+			return TCP_NO_ACK_DROPPED;
+
+		// SYN_RECEIVED: ACK that doesn't ack our SYN => drop & send RST
+		if (conn->state == SYN_RECEIVED
+		    && !(tcp_seq_after(seg_ack, conn->snd_buffer.snd_una)
+			 && tcp_seq_before_eq(seg_ack, snd_next))) {
+			tcp_build_rst_reply(p, seg);
+			out_d->pkt_snd_now = p;
+			retain_pkt(p); // released when the deferred work runs
+			return TCP_SYN_RCVD_BAD_ACK_RST_SENT;
 		}
+
+		pkt_result ack_r = tcp_process_ack(p, seg, conn, out_d, true);
+		if (ack_r != TCP_ACK_PROCESSED)
+			return ack_r;
 	}
 
 	// new data after close() can never be read: RST instead of ACK

@@ -147,6 +147,12 @@ const char *pkt_result_name(pkt_result r)
 		return "TCP_SYN_SENT_SEG_DROPPED";
 	case TCP_DATA_AFTER_CLOSE_RST:
 		return "TCP_DATA_AFTER_CLOSE_RST";
+	case TCP_NO_ACK_DROPPED:
+		return "TCP_NO_ACK_DROPPED";
+	case TCP_ACK_TOO_OLD:
+		return "TCP_ACK_TOO_OLD";
+	case TCP_SYN_RCVD_BAD_ACK_RST_SENT:
+		return "TCP_SYN_RCVD_BAD_ACK_RST_SENT";
 	case RING_BUFFER_FULL:
 		return "RING_BUFFER_FULL";
 	case LAYER_NAME_NOT_FOUND:

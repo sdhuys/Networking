@@ -524,6 +524,45 @@ TEST_F(Handshake, FinWithoutAckToListenerIsDropped)
 	expect_nothing_out("RFC 9293 3.10.7.2: LISTEN drops segments without SYN or ACK");
 }
 
+// RFC 9293 3.10.7.4, SYN_RECEIVED: a FIN without an ACK is dropped, and one whose ACK isn't
+// acceptable (SND.UNA < SEG.ACK <= SND.NXT) gets <SEQ=SEG.ACK><CTL=RST> and is dropped too.
+// The connection stays in SYN_RECEIVED, and the right ACK still completes it, ESTABLISHED
+// and not CLOSE_WAIT, since no FIN was taken.
+TEST_F(Handshake, BadAckInSynReceivedGetsRstAndItsFinIsNotTaken)
+{
+	int l = listen(9000);
+	PeerConn n;
+	n.stack_port = 9000;
+	n.peer_port = 44302;
+	n.peer_iss = n.peer_nxt = 300;
+	TcpSegment syn = seg_for(n, SYN);
+	syn.opts = linux_syn_options();
+	inject(syn);
+	n.peer_nxt += 1;
+	TcpSegment sa = next_out("SYN-ACK");
+	n.stack_iss = sa.seq;
+	n.stack_nxt = sa.seq + 1;
+	n.ts = sa.opts.ts.has_value();
+	peer_saw(n, sa);
+
+	inject(seg_for(n, FIN));
+	expect_nothing_out("a FIN without ACK is dropped");
+	EXPECT_EQ(info(n).state, TH_SYN_RECEIVED);
+
+	for (uint32_t bad : {sa.seq, sa.seq + 1000}) { // SEG.ACK = SND.UNA, and past SND.NXT
+		TcpSegment f = seg_for(n, FIN | ACK);
+		f.ack = bad;
+		inject(f);
+		expect_plain_rst(next_out("RST for the unacceptable ACK"), bad);
+		EXPECT_EQ(info(n).state, TH_SYN_RECEIVED) << "the RST answers the segment only";
+	}
+
+	peer_send(n, ACK);
+	auto fd = call_with_timeout<int>([this, l] { return th_accept(st, l); }, 2000);
+	ASSERT_TRUE(fd.has_value() && *fd >= 0);
+	EXPECT_EQ(info(n).state, TH_ESTABLISHED) << "no FIN was taken";
+}
+
 TEST_F(Handshake, BareAckOfOurSynDoesNotHangTheConnect)
 {
 	Pending<int> connect([this] { return th_connect(st, 50004, PEER_IP, 83); });
