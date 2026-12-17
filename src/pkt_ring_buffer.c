@@ -60,6 +60,10 @@ struct pkt_ring_buffer *create_init_pkt_ring_buffer(size_t capacity)
 	if (buff == NULL)
 		return NULL;
 	buff->packets = calloc(capacity, sizeof(struct pkt *));
+	if (buff->packets == NULL) {
+		free(buff);
+		return NULL;
+	}
 	buff->length = capacity;
 	pthread_mutex_init(&buff->lock, NULL);
 	pthread_cond_init(&buff->cond, NULL);

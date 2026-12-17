@@ -60,11 +60,8 @@ int tap_setup(char *name,
 		return -1;
 	}
 
-	if (disable_ipv6(if_name) < 0) {
-		LOG_ERR("tap", "could not disable IPv6 on %s", if_name);
-		close(tap_fd);
-		return -1;
-	}
+	if (disable_ipv6(if_name) < 0)
+		LOG_WARN("tap", "could not disable IPv6 on %s, continuing", if_name);
 
 	if (config_tap(if_name, tap_ip, mask, mtu) < 0) {
 		LOG_ERR("tap", "could not configure IPv4 on %s", if_name);
@@ -83,12 +80,12 @@ int disable_ipv6(char *ifname)
 
 	int fd = open(path, O_WRONLY);
 	if (fd < 0) {
-		LOG_ERR("tap", "open disable_ipv6: %s", strerror(errno));
+		LOG_WARN("tap", "open disable_ipv6: %s", strerror(errno));
 		return -1;
 	}
 
 	if (write(fd, "1", 1) != 1) {
-		LOG_ERR("tap", "write disable_ipv6: %s", strerror(errno));
+		LOG_WARN("tap", "write disable_ipv6: %s", strerror(errno));
 		close(fd);
 		return -1;
 	}

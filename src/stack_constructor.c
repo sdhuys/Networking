@@ -35,6 +35,9 @@
 
 #define INGRESS_QUEUE_CAP 512
 
+_Static_assert(INGRESS_QUEUE_CAP < PKT_BUFF_POOL_SIZE,
+	       "the ingress queue must not be able to hold the whole packet pool");
+
 struct stack *construct_stack(struct nw_interface *interfaces,
 			      size_t if_count,
 			      struct static_route *statics,

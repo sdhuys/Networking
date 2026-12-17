@@ -48,10 +48,14 @@ struct udp_ipv4_socket *create_udp_socket(struct udp_ipv4_sckt_htable *htable)
 	socket->htable = htable;
 	socket->ref_count = 0;
 	socket->queued_for_snd = false;
-	struct pkt_ring_buffer *rcv_b = create_init_pkt_ring_buffer(UDP_RING_BUFF_SIZE);
-	struct pkt_ring_buffer *snd_b = create_init_pkt_ring_buffer(UDP_RING_BUFF_SIZE);
-	socket->rcv_buffer = rcv_b;
-	socket->snd_buffer = snd_b;
+	socket->rcv_buffer = create_init_pkt_ring_buffer(UDP_RING_BUFF_SIZE);
+	socket->snd_buffer = create_init_pkt_ring_buffer(UDP_RING_BUFF_SIZE);
+	if (!socket->rcv_buffer || !socket->snd_buffer) {
+		destroy_pkt_ring_buffer(socket->rcv_buffer); // NULL is fine
+		destroy_pkt_ring_buffer(socket->snd_buffer);
+		free(socket);
+		return NULL;
+	}
 	pthread_mutex_init(&socket->lock, NULL);
 	socket->state = UDP_LISTEN;
 	return socket;
