@@ -170,8 +170,9 @@ pkt_result syn_cookie_check_ack(struct tcp_ipv4_listener *listener,
 		return TCP_CONN_HTABLE_ADD_FAILED;
 	}
 
+	// room was checked at the top: the listener closed since
 	if (!push_q(listener->ready_q, &conn->q_node)) {
-		abort_tcp_conn(conn);
+		abort_tcp_conn(conn, true);
 		tcp_release_conn(conn);
 		return TCP_LSTNR_READY_Q_FULL_ABORT_CONN;
 	}

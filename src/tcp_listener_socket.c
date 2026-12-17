@@ -141,7 +141,7 @@ void tcp_close_listener(struct stack *stack, void *s)
 		node->nxt = Q_NODE_UNLINKED;
 
 		struct tcp_ipv4_conn *c = CONTAINER_OF(node, struct tcp_ipv4_conn, q_node);
-		abort_tcp_conn(c);
+		abort_tcp_conn(c, true); // never accepted, but the peer thinks it's connected
 		release_tcp_conn(c);
 		node = nxt;
 	}

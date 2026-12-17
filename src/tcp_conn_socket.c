@@ -101,16 +101,6 @@ static void tcp_flag_conn_aborted(struct tcp_ipv4_conn *conn)
 	pthread_cond_broadcast(&conn->rcv_buffer.cond);
 }
 
-void abort_tcp_conn(struct tcp_ipv4_conn *conn)
-{
-	struct tcp_deferred_work d = {0};
-	pthread_mutex_lock(&conn->lock);
-	tcp_flag_conn_aborted(conn);
-	tcp_set_state_locked(conn, CLOSED, &d);
-	pthread_mutex_unlock(&conn->lock);
-	tcp_execute_deffered_work(conn, &d);
-}
-
 // Abort and tell the peer: a RST|ACK in p (NULL: abort without one), sent after unlocking.
 // seq: what the peer expects next from us, so it accepts the RST
 static void tcp_reset_conn_locked(struct tcp_ipv4_conn *conn,
@@ -131,6 +121,25 @@ static void tcp_reset_conn_locked(struct tcp_ipv4_conn *conn,
 	conn->ack_pending = false;
 	tcp_flag_conn_aborted(conn);
 	tcp_set_state_locked(conn, CLOSED, d);
+}
+
+// send_rst: true for aborts the peer doesn't know about (queued when the listener closes, fd closed
+// before connect() returned), RST|ACK with SEQ = SND.NXT. false for aborts the peer caused or can't
+// hear (its RST, timeouts). A connection already CLOSED gets none; pool empty: abort without one
+void abort_tcp_conn(struct tcp_ipv4_conn *conn, bool send_rst)
+{
+	struct tcp_deferred_work d = {0};
+	struct pkt *p = NULL;
+
+	pthread_mutex_lock(&conn->lock);
+	if (send_rst && tcp_conn_alive(conn))
+		p = allocate_pkt();
+	tcp_reset_conn_locked(conn, p, conn->snd_buffer.snd_nxt, &d);
+	pthread_mutex_unlock(&conn->lock);
+
+	if (p)
+		release_pkt(p); // allocation ref; the RST holds its own
+	tcp_execute_deffered_work(conn, &d);
 }
 
 // Resends our SYN / SYN-ACK right away, without going through the RTO: no backoff,
@@ -1356,10 +1365,12 @@ void tcp_set_state_locked(struct tcp_ipv4_conn *conn,
 		struct tcp_ipv4_listener *l = conn->lstnr;
 		if (l) {
 			if (!push_q(l->ready_q, &conn->q_node)) {
+				// room was checked in SYN_RECEIVED: the listener closed since
 				LOG_WARN("tcp",
-					 CONN_FMT " accept queue full, aborting",
+					 CONN_FMT " accept queue closed, resetting",
 					 CONN_ARGS(conn));
 				d->abort = true;
+				d->abort_rst = true;
 			}
 		} else {
 			pthread_cond_broadcast(&conn->estblshd_cond); // wake socket_connect()
@@ -1423,7 +1434,7 @@ void tcp_execute_deffered_work(struct tcp_ipv4_conn *conn, const struct tcp_defe
 		notify_socket_readable_snd(smgr, conn, &tcp_conn_ops);
 
 	if (d->abort)
-		abort_tcp_conn(conn);
+		abort_tcp_conn(conn, d->abort_rst);
 }
 
 // takes lock, records deffered work, unlocks and executes the work

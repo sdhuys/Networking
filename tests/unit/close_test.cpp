@@ -555,6 +555,55 @@ TEST_F(Close, ClosingListenerAbortsQueuedConnections)
 	EXPECT_EQ(info(c).state, TH_ESTABLISHED) << "already-accepted connections are not affected";
 }
 
+// finding 24: the peers completed the handshake, so they think they're connected
+TEST_F(Close, ClosingListenerResetsQueuedConnections)
+{
+	PeerConn q[2];
+	for (int i = 0; i < 2; i++) {
+		q[i].stack_port = 9000;
+		q[i].peer_port = (uint16_t)(42150 + i);
+		q[i].peer_nxt = 10;
+		inject(seg_for(q[i], SYN));
+		q[i].peer_nxt++;
+		TcpSegment sa = next_out("SYN-ACK");
+		q[i].stack_nxt = sa.seq + 1;
+		peer_send(q[i], ACK);
+		ASSERT_EQ(info(q[i]).state, TH_ESTABLISHED);
+	}
+	drain_out();
+	guarded("close_socket on the listener", [this] { return th_close(st, l); });
+	std::vector<TcpSegment> out = drain_out();
+	for (auto &x : q) {
+		auto rst = std::find_if(out.begin(), out.end(), [&](const TcpSegment &o) {
+			return o.dst_port == x.peer_port && (o.flags & RST);
+		});
+		ASSERT_NE(rst, out.end()) << "port " << x.peer_port << " was dropped without a RST";
+		EXPECT_EQ(rst->seq, x.stack_nxt) << "SEQ = SND.NXT, or the peer ignores the RST";
+		EXPECT_TRUE(rst->flags & ACK);
+	}
+}
+
+// finding 24: the handshake completes after the listener closed: no queue to go to
+TEST_F(Close, HandshakeCompletingIntoClosedListenerGetsRst)
+{
+	PeerConn n;
+	n.stack_port = 9000;
+	n.peer_port = 42160;
+	n.peer_nxt = 10;
+	inject(seg_for(n, SYN));
+	n.peer_nxt++;
+	TcpSegment sa = next_out("SYN-ACK");
+	n.stack_nxt = sa.seq + 1;
+	guarded("close_socket on the listener", [this] { return th_close(st, l); });
+	drain_out();
+
+	peer_send(n, ACK);
+	TcpSegment r = next_out("RST: the connection can't be queued for accept");
+	EXPECT_TRUE(r.flags & RST);
+	EXPECT_EQ(r.seq, n.stack_nxt);
+	EXPECT_FALSE(exists(n));
+}
+
 TEST_F(Close, SynToClosedListenerGetsRst)
 {
 	guarded("close_socket on the listener", [this] { return th_close(st, l); });

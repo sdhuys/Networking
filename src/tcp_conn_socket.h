@@ -154,6 +154,7 @@ struct tcp_deferred_work {
 	bool start_fin_wait_2_timer; // orphaned in FIN_WAIT_2: start the timeout (time_wait_timer)
 	bool unhash;		     // remove from main conn_htable
 	bool abort;
+	bool abort_rst; // with abort: tell the peer (abort_tcp_conn's send_rst)
 
 	struct pkt *pkt_snd_now;
 	bool notify_TX_snd;
@@ -222,7 +223,7 @@ void tcp_end_snd(void *sock);
 void tcp_conn_set_nagle(void *sock, bool enabled);
 void tcp_close_conn(struct stack *stack, void *sock);
 
-void abort_tcp_conn(struct tcp_ipv4_conn *conn);
+void abort_tcp_conn(struct tcp_ipv4_conn *conn, bool send_rst);
 
 static inline bool tcp_conn_alive(struct tcp_ipv4_conn *conn)
 {

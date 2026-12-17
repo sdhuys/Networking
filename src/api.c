@@ -83,7 +83,7 @@ int socket_connect(struct stack *stack, int sockfd, const ipv4_address_t addr, u
 	struct socket_handle old;
 	if (replace_sock_h(sockfd_mgr, sockfd, h.sock, create_conn_sock_h(conn), &old) < 0) {
 		// the fd was closed meanwhile: nobody will use this connection
-		abort_tcp_conn(conn);
+		abort_tcp_conn(conn, true);
 		release_tcp_conn(conn);
 		release_tcp_conn(conn);
 		h.ops->release(h.sock);
