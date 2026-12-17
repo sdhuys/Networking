@@ -575,9 +575,12 @@ class ZeroReceiveWindow : public Data
       protected:
 	// Sends data without the app reading until the advertised window is exactly 0.
 	// The segments acknowledge only up to `ack`, so the stack's own data stays unacked.
+	// Segments are whole units of our window (16 bytes): each ACK's edge is then exactly the
+	// end of the buffer, and a window of 0 means a full buffer, not up to 15 bytes still
+	// allowed by an earlier ACK (RFC 7323 2.4)
 	void close_receive_window(uint32_t ack)
 	{
-		uint32_t mss = info(c).rcv_mss;
+		uint32_t mss = info(c).rcv_mss & ~((1u << c.stack_wscale) - 1);
 		for (int i = 0; i < 3000; i++) {
 			uint32_t wnd = (uint32_t)info(c).rcv_wnd << c.stack_wscale;
 			if (wnd == 0)

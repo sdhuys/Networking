@@ -6,7 +6,8 @@
 
 // call when writing to receive buffer, and when app reads from buffer
 // caller must hold lock
-uint16_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn)
+// returns the window in bytes, exact
+uint32_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn)
 {
 	/* only consider the contiguous bytes as occupied, not ooo bytes. to avoid order of segments
 	arriving impacting acceptance decision.
@@ -38,36 +39,21 @@ uint16_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn)
 		return 0;
 
 	size_t current_free = rb->capacity - occupied;
+	size_t max_wnd = (size_t)TCP_WND_FIELD_MAX << rb->rcv_wscale; // the most the field can say
+	if (current_free > max_wnd)
+		current_free = max_wnd;
 
-	// silly window syndrome avoidance, check if potential increase is > threshold worth
-	// mentioning
-	uint32_t last_adv_bytes = (uint32_t)rb->rcv_wnd << rb->rcv_wscale;
-
-	// if buffer is tiny, don't wait for mss
+	// silly window syndrome avoidance: announce an increase only once it's worth it. 
+	// If the buffer is tiny, don't wait for mss
 	size_t threshold = (conn->rcv_mss < (rb->capacity / 2)) ? conn->rcv_mss
 								: (rb->capacity / 2);
 
-	// either no worthwhile increase OR decrease
-	if (current_free < last_adv_bytes + threshold) {
-		uint32_t stagnant_wnd;
-		if (last_adv_bytes > current_free) {
-			// decrease! scale down and clamp safely to 16 bits
-			stagnant_wnd = current_free >> rb->rcv_wscale;
-			if (stagnant_wnd > TCP_WND_FIELD_MAX) {
-				stagnant_wnd = TCP_WND_FIELD_MAX;
-			}
-		} else {
-			stagnant_wnd = rb->rcv_wnd;
-		}
-		return (uint16_t)stagnant_wnd;
-	}
+	// a decrease, or an increase too small to announce
+	if (current_free < rb->rcv_wnd + threshold)
+		return current_free < rb->rcv_wnd ? (uint32_t)current_free : rb->rcv_wnd;
 
 	// worthwhile increase
-	uint32_t scaled_wnd = current_free >> rb->rcv_wscale;
-	if (scaled_wnd > TCP_WND_FIELD_MAX) {
-		scaled_wnd = TCP_WND_FIELD_MAX;
-	}
-	return (uint16_t)scaled_wnd;
+	return (uint32_t)current_free;
 }
 
 uint8_t tcp_calc_wndw_scale(size_t buff_capacity)
@@ -79,7 +65,6 @@ uint8_t tcp_calc_wndw_scale(size_t buff_capacity)
 		max_window <<= 1;
 		scale++;
 	}
-
 	return scale;
 }
 

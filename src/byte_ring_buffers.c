@@ -366,7 +366,7 @@ size_t rcv_buffer_write_tcp_segment(struct byte_reassembly_rcv_buffer *b,
 	}
 
 	// right-trim any part of the payload exceeding right edge of receive window
-	uint32_t wndw_right_edge = rcv_nxt + (b->rcv_wnd << b->rcv_wscale);
+	uint32_t wndw_right_edge = rcv_nxt + b->rcv_wnd;
 	if (tcp_seq_after_eq(data_seq + data_len, wndw_right_edge)) {
 		uint32_t delta = (data_seq + data_len) - wndw_right_edge;
 		data_len -= delta;

@@ -194,7 +194,7 @@ static bool martian_source(const ipv4_address_t src,
 		return true;
 
 	// nor this interface's subnet broadcast address (= the address
-	// whose network part matches the interface's and whose host part is all ones) 
+	// whose network part matches the interface's and whose host part is all ones)
 	// (not on a /31 or /32: no broadcast there)
 	uint32_t a, net, mask;
 	memcpy(&a, src, IPV4_ADDR_LEN);

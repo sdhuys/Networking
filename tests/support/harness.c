@@ -527,7 +527,7 @@ bool th_conn_lookup(th_stack *s,
 	out->snd_nxt = c->snd_buffer.snd_nxt;
 	out->snd_wnd = c->snd_buffer.snd_wnd;
 	out->rcv_nxt = c->rcv_buffer.rcv_nxt;
-	out->rcv_wnd = c->rcv_buffer.rcv_wnd;
+	out->rcv_wnd = tcp_rcv_wnd_field(&c->rcv_buffer); // the field we send, as tests compare it
 	out->snd_mss = c->snd_mss;
 	out->rcv_mss = c->rcv_mss;
 	out->cwnd = c->snd_buffer.cwnd;

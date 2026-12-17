@@ -666,7 +666,9 @@ pkt_result process_tcp_segment(struct pkt *p,
 
 	uint32_t snd_next = conn->snd_buffer.snd_nxt;
 	uint32_t rcv_next = conn->rcv_buffer.rcv_nxt;
-	uint32_t scaled_rcv_wnd = conn->rcv_buffer.rcv_wnd << conn->rcv_buffer.rcv_wscale;
+	uint32_t rcv_wnd = conn->rcv_buffer.rcv_wnd; // exact, in bytes
+
+	bool zero_wnd_advertised = tcp_rcv_wnd_field(&conn->rcv_buffer) == 0; // advertised (rounded down) scaled
 
 	size_t s_len = seg_seq_len(seg);
 
@@ -682,7 +684,7 @@ pkt_result process_tcp_segment(struct pkt *p,
 		immediate_ack = true; // ACK the SYN-ACK
 	} else {
 		// acceptability test
-		if (!tcp_seg_acceptable(seg_seq, s_len, rcv_next, scaled_rcv_wnd)) {
+		if (!tcp_seg_acceptable(seg_seq, s_len, rcv_next, rcv_wnd)) {
 			if (flags & TCP_RST)
 				return TCP_SEG_OUT_OF_WNDW_RANGE; // drop, never reply to an RST
 
@@ -693,7 +695,7 @@ pkt_result process_tcp_segment(struct pkt *p,
 				return RCOV_SYN_ACK_TO_SND_BUFFER;
 			}
 
-			if (scaled_rcv_wnd == 0 && (flags & TCP_ACK)) {
+			if (zero_wnd_advertised && (flags & TCP_ACK)) {
 				bool count_dupacks = tcp_seq_after_eq(
 				    seg_seq,
 				    rcv_next); // don't count window probes or keepalives as
@@ -729,7 +731,7 @@ pkt_result process_tcp_segment(struct pkt *p,
 				    .start_seq = seg_seq, .end_seq = seg_seq + seg->payload_len};
 			}
 
-			bool exempt = (scaled_rcv_wnd == 0
+			bool exempt = (zero_wnd_advertised
 				       || (conn->state == TIME_WAIT && (flags & TCP_FIN))
 				       || recent_dup);
 			return tcp_send_ratelimited_ack(p, conn, out_d, exempt)
@@ -1282,7 +1284,7 @@ void write_pkt_tcp_general_metadata(struct tcp_ipv4_conn *conn, struct pkt *p)
 	p->tcp_ack = conn->rcv_buffer.rcv_nxt;
 	conn->last_ack_sent = p->tcp_ack;
 
-	p->rcv_window = conn->rcv_buffer.rcv_wnd;
+	p->rcv_window = tcp_rcv_wnd_field(&conn->rcv_buffer);
 	p->route = conn->route;
 	p->protocol = P_TCP;
 	p->tcp_flags = 0;
@@ -1536,7 +1538,7 @@ struct pkt *create_tcp_packet(struct tcp_ipv4_conn *conn, size_t seq, size_t seq
 
 	// never send window value scaled in a SYN
 	if (p->tcp_flags & TCP_SYN) {
-		uint32_t bytes = (uint32_t)conn->rcv_buffer.rcv_wnd << conn->rcv_buffer.rcv_wscale;
+		uint32_t bytes = conn->rcv_buffer.rcv_wnd;
 		p->rcv_window = bytes > TCP_WND_FIELD_MAX ? TCP_WND_FIELD_MAX : bytes;
 	}
 
@@ -1876,12 +1878,15 @@ ssize_t tcp_read_from_rcv_buff(void *sock, size_t len, unsigned char *buff)
 
 	struct byte_reassembly_rcv_buffer *b = &conn->rcv_buffer;
 
-	bool prev_low_wndw = b->rcv_wnd < TCP_MSS_DEFAULT_FALLBACK;
 	ssize_t r = blocking_read_from_rcv_buff(&conn->rcv_buffer, buff, len);
+	uint32_t peer_room = b->rcv_wnd; // what the peer may still send
 	b->rcv_wnd = calc_rcv_wnd_sws(conn);
-	bool curr_low_wnwd = b->rcv_wnd < TCP_MSS_DEFAULT_FALLBACK;
 
-	if (prev_low_wndw && !curr_low_wnwd) {
+	// window update: worth a segment once the read at least doubles what the peer may send,
+	// as Linux's tcp_cleanup_rbuf does. That covers a closed window reopening, without an
+	// extra ACK per read while the window is wide open. calc_rcv_wnd_sws already holds back
+	// increases smaller than min(MSS, buffer / 2) (receiver SWS avoidance, RFC 9293 3.8.6.2.2)
+	if (b->rcv_wnd > 0 && b->rcv_wnd >= 2 * peer_room) {
 		struct pkt *p = allocate_pkt();
 		if (p) {
 			tcp_create_ack_reply(

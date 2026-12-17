@@ -35,7 +35,8 @@ struct byte_reassembly_rcv_buffer {
 	struct ooo_seg dsack;	   // range that arrived twice, reported once
 	bool dsack_pending;	   // can get set even when sack not enabled, not ideal but harmless
 
-	uint16_t rcv_wnd;   // our last advertised rcv_window
+
+	uint32_t rcv_wnd; // our receive window in bytes, exact, not scaled
 	uint8_t rcv_wscale; // our scale
 
 	uint32_t rcv_nxt; // sequence number of the first "hole"
@@ -203,6 +204,13 @@ static inline bool should_store_sack_block(struct byte_snd_buffer *sb,
 	       && tcp_seq_before_eq(s_end, sb->snd_nxt)
 	       && (sb->sack_blocks_count < sb->sack_capacity
 		   || tcp_seq_before_eq(s_start, sb->sack_blocks[sb->sack_capacity - 1].start_seq));
+}
+
+// the window field we send: whole 2^rcv_wscale units, rounded down. calc_rcv_wnd_sws keeps
+// rcv_wnd within what the field can express
+static inline uint16_t tcp_rcv_wnd_field(const struct byte_reassembly_rcv_buffer *b)
+{
+	return (uint16_t)(b->rcv_wnd >> b->rcv_wscale);
 }
 
 #ifdef __cplusplus
