@@ -672,7 +672,8 @@ pkt_result process_tcp_segment(struct pkt *p,
 	uint32_t rcv_next = conn->rcv_buffer.rcv_nxt;
 	uint32_t rcv_wnd = conn->rcv_buffer.rcv_wnd; // exact, in bytes
 
-	bool zero_wnd_advertised = tcp_rcv_wnd_field(&conn->rcv_buffer) == 0; // advertised (rounded down) scaled
+	bool zero_wnd_advertised = tcp_rcv_wnd_field(&conn->rcv_buffer)
+				   == 0; // advertised (rounded down) scaled
 
 	size_t s_len = seg_seq_len(seg);
 
@@ -1396,8 +1397,8 @@ void tcp_execute_deffered_work(struct tcp_ipv4_conn *conn, const struct tcp_defe
 		cancel_timer(tmgr, conn->del_ack_timer);
 
 	if (d->enter_time_wait) {
-		add_to_tcp_conn_hashtable(smgr->tcp_ipv4_conn_time_wait_htable, conn);
-		remove_from_tcp_conn_hashtable(smgr->tcp_ipv4_conn_htable, conn);
+		if (add_to_tcp_conn_hashtable(smgr->tcp_ipv4_conn_time_wait_htable, conn))
+			remove_from_tcp_conn_hashtable(smgr->tcp_ipv4_conn_htable, conn);
 		start_timer(tmgr, conn->time_wait_timer, TCP_TIMEWAIT_MS);
 	}
 

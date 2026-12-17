@@ -36,8 +36,7 @@ struct byte_reassembly_rcv_buffer {
 	struct ooo_seg dsack;	   // range that arrived twice, reported once
 	bool dsack_pending;	   // can get set even when sack not enabled, not ideal but harmless
 
-
-	uint32_t rcv_wnd; // our receive window in bytes, exact, not scaled
+	uint32_t rcv_wnd;   // our receive window in bytes, exact, not scaled
 	uint8_t rcv_wscale; // our scale
 
 	uint32_t rcv_nxt; // sequence number of the first "hole"
@@ -92,10 +91,11 @@ struct byte_snd_buffer {
 	uint32_t ca_bytes_acked; // bytes acked in congestion avoidance since cwnd last grew
 				 // (RFC 3465 byte counting); 0 whenever cwnd is set from outside
 
-	// Currently only one control byte at a time can be queued, either SYN or FIN, never together.
-	// Two places rely on it: the SYN is removed with ctrl_count--, and sndbuf_insert_ghost_byte puts the new entry after the
-	// data without counting a pending one. Both assert it.
-	// Keep array for potential future change where SYN and FIN can be queued at the same time (RFC allows it)
+	// Currently only one control byte at a time can be queued, either SYN or FIN, never
+	// together. Two places rely on it: the SYN is removed with ctrl_count--, and
+	// sndbuf_insert_ghost_byte puts the new entry after the data without counting a pending
+	// one. Both assert it. Keep array for potential future change where SYN and FIN can be
+	// queued at the same time (RFC allows it)
 	struct ctrl_seg ctrl[CTRL_BLOCKS];
 	uint8_t ctrl_count; // 0 or 1, see above
 };

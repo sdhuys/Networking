@@ -43,7 +43,7 @@ uint32_t calc_rcv_wnd_sws(struct tcp_ipv4_conn *conn)
 	if (current_free > max_wnd)
 		current_free = max_wnd;
 
-	// silly window syndrome avoidance: announce an increase only once it's worth it. 
+	// silly window syndrome avoidance: announce an increase only once it's worth it.
 	// If the buffer is tiny, don't wait for mss
 	size_t threshold = (conn->rcv_mss < (rb->capacity / 2)) ? conn->rcv_mss
 								: (rb->capacity / 2);
