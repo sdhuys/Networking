@@ -34,11 +34,11 @@ struct socket_ops {
 
 	ssize_t (*write_to_snd_buffer)(struct stack *stack, void *sock, struct send_request *req);
 	ssize_t (*read_rcv_buffer)(void *sock, size_t len, unsigned char *buff);
-	int (*read_rcv_buffer_from)(void *sock,
-				    size_t len,
-				    unsigned char *buff,
-				    ipv4_address_t addr_out,
-				    uint16_t *port_out);
+	ssize_t (*read_rcv_buffer_from)(void *sock,
+					size_t len,
+					unsigned char *buff,
+					ipv4_address_t addr_out,
+					uint16_t *port_out);
 
 	void (*unlock)(void *sock);
 	void (*lock)(void *sock);

@@ -59,6 +59,7 @@ pkt_result tcp_server_open_new_connection(struct tcp_ipv4_listener *lis,
 					  struct pkt *pkt,
 					  struct tcp_segment *seg);
 struct tcp_ipv4_conn *tcp_lstnr_accept_conn(void *s);
+bool tcp_listener_closed(void *s);
 int tcp_sock_bind(struct stack *stack, void *s, const unsigned char *addr, uint16_t port);
 int tcp_sock_listen(struct stack *stack, void *s, int backlog);
 void tcp_sock_set_nagle(void *s, bool enabled);

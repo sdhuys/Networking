@@ -71,6 +71,7 @@ struct tcp_ipv4_conn {
 	atomic_uint ref_count;
 	tcp_connection_state state;
 	bool aborted;	  // RST sent or received
+	int err;	  // why it was aborted: a positive errno value (ECONNRESET...), 0 if not
 	bool user_closed; // close() called: nobody reads again (data that arrives gets a RST),
 			  // still send queued data
 
@@ -225,6 +226,9 @@ void tcp_conn_set_nagle(void *sock, bool enabled);
 void tcp_close_conn(struct stack *stack, void *sock);
 
 void abort_tcp_conn(struct tcp_ipv4_conn *conn, bool send_rst);
+// what a call that can't go on returns, as a negative errno value: -EBADF after close(), else
+// why the connection was aborted. Caller holds conn->lock
+int tcp_conn_error_locked(struct tcp_ipv4_conn *conn);
 
 static inline bool tcp_conn_alive(struct tcp_ipv4_conn *conn)
 {

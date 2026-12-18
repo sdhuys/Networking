@@ -12,6 +12,7 @@
 #include "stack.h"
 #include "udp.h"
 #include "udp_hashtable.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,35 +159,35 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 	pthread_mutex_lock(&socket->lock);
 	if (socket->state == UDP_CLOSED) {
 		pthread_mutex_unlock(&socket->lock);
-		return -1; // SOCKET CLOSED
+		return -EBADF; // closed meanwhile
 	}
 	pthread_mutex_unlock(&socket->lock);
 
 	if (!req->data || req->len < 1)
-		return -2; // INVALID DATA
+		return -EINVAL;
+	if (req->len > UDP_MAX_PAYLOAD)
+		return -EMSGSIZE; // one datagram must fit one packet: no fragmentation
 
 	int b = udp_autobind(stack, socket);
 	if (b < 0)
-		return b == -1 ? -1 : -6; // CLOSED MEANWHILE, OR NO FREE PORT
-
-	req->len = req->len > UDP_MAX_PAYLOAD ? UDP_MAX_PAYLOAD : req->len;
+		return b == -EBADF ? b : -EAGAIN; // closed meanwhile, or no free port (as in Linux)
 
 	struct pkt_ring_buffer *buffer = socket->snd_buffer;
 
 	struct pkt *packet = allocate_pkt(); // caller ownership
 	if (packet == NULL)
-		return -3; // PKT POOL EXHAUSTED
+		return -ENOBUFS; // packet pool empty
 
 	packet->len = req->len;
 	if (!get_route(cntxt->routing_table, req->dest_ip, &packet->meta.route)) {
 		release_pkt(packet);
-		return -5; // UNROUTABLE
+		return -ENETUNREACH;
 	}
 
 	if (!pick_source_addr(
 		stack, packet->meta.route, req->dest_ip, socket->local_addr, packet->meta.src_ip)) {
 		release_pkt(packet);
-		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
+		return -EINVAL; // the bound address can't reach it (127.x off loopback)
 	}
 
 	memcpy(packet->meta.dest_ip, req->dest_ip, IPV4_ADDR_LEN);
@@ -198,9 +199,9 @@ ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_reques
 	packet->len += sizeof(struct udp_header);
 	packet->offset -= sizeof(struct udp_header);
 
-	if (!write_to_pkt_buffer(buffer, packet)) { // PKT BUFFER FULL
-		release_pkt(packet);		    // failure, buffer releases ownership
-		return -4;
+	if (!write_to_pkt_buffer(buffer, packet)) {
+		release_pkt(packet); // failure, buffer releases ownership
+		return -EAGAIN;	     // the socket's send ring is full
 	}
 	notify_socket_readable_snd(stack->sock_manager, socket, &udp_socket_ops);
 	return req->len;
@@ -212,21 +213,21 @@ ssize_t udp_read_rcv_buffer(void *s, size_t len, unsigned char *buff)
 	struct pkt_ring_buffer *rcv_buffer = socket->rcv_buffer;
 	struct pkt *pkt = read_pkt_buffer_blocking(rcv_buffer);
 	if (!pkt)
-		return -1; // CLOSED
+		return -EBADF; // closed meanwhile
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
 	release_pkt(pkt);
 	return copy_len;
 }
 
-int udp_read_rcv_buffer_from(
+ssize_t udp_read_rcv_buffer_from(
     void *s, size_t len, unsigned char *buff, ipv4_address_t addr_out, uint16_t *port_out)
 {
 	struct udp_ipv4_socket *socket = (struct udp_ipv4_socket *)s;
 	struct pkt_ring_buffer *rcv_buffer = socket->rcv_buffer;
 	struct pkt *pkt = read_pkt_buffer_blocking(rcv_buffer);
 	if (!pkt)
-		return -1; // CLOSED
+		return -EBADF; // closed meanwhile
 	size_t copy_len = pkt->len > len ? len : pkt->len;
 	memcpy(buff, (pkt->data + pkt->offset), copy_len);
 	memcpy(addr_out, pkt->meta.src_ip, IPV4_ADDR_LEN);
@@ -287,9 +288,9 @@ static int udp_bind_locked(struct stack *stack,
 			   uint16_t port)
 {
 	if (socket->state == UDP_CLOSED)
-		return -1; // CLOSED MEANWHILE
+		return -EBADF; // closed meanwhile
 	if (atomic_load(&socket->bound))
-		return -5; // ALREADY BOUND
+		return -EINVAL; // already bound
 
 	if (addr)
 		memcpy(socket->local_addr, addr, IPV4_ADDR_LEN);
@@ -299,7 +300,7 @@ static int udp_bind_locked(struct stack *stack,
 	socket->local_port = port;
 	if (!port || !add_to_udp_hashtable(socket->htable, socket)) {
 		memset(socket->local_addr, 0, IPV4_ADDR_LEN); // still unbound, on any address
-		return -3;				      // ADDRESS IN USE, OR NO FREE PORT
+		return -EADDRINUSE;			      // address in use, or no free port
 	}
 	atomic_store(&socket->bound, true);
 	return 0;

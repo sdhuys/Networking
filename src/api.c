@@ -7,8 +7,29 @@
 #include "stack.h"
 #include "tcp_common_types.h"
 #include "tcp_conn_socket.h"
+#include "tcp_listener_socket.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+
+// Every call returns a negative errno value on failure (api.h). The fd table and the socket
+// ops below it use their own codes; this file turns them into errno values.
+
+static bool is_tcp_conn(struct socket_handle h)
+{
+	return h.ops == &tcp_conn_ops;
+}
+
+static bool is_unconnected_tcp(struct socket_handle h)
+{
+	return h.ops == &tcp_listener_ops;
+}
+
+// a data call (receive, send, end_send) on a socket that has no such operation
+static int no_data_op(struct socket_handle h)
+{
+	return is_unconnected_tcp(h) ? -ENOTCONN : -EOPNOTSUPP;
+}
 
 int open_socket(struct stack *stack, socket_type type)
 {
@@ -16,7 +37,7 @@ int open_socket(struct stack *stack, socket_type type)
 
 	int fd = get_sockfd(sockfd_mgr);
 	if (fd == -1)
-		return -1; // NO FREE FD
+		return -EMFILE;
 
 	struct socket_handle h;
 	int r = create_socket_handle(stack, type, &h);
@@ -33,14 +54,14 @@ int socket_bind(struct stack *stack, int sockfd, const ipv4_address_t addr, uint
 {
 	struct socket_handle h;
 	if (get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h) < 0)
-		return -1; // INVALID FD
+		return -EBADF;
 
 	struct interface_context *ic = stack->if_layer->context;
 	int r;
 	if (!h.ops->bind)
-		r = -2; // INVALID SOCKET TYPE: a connection
+		r = -EINVAL; // a connection: bound already
 	else if (!is_wildcard_addr(addr) && !is_own_ipv4_addr(ic->interfaces, ic->if_amount, addr))
-		r = -4; // NOT ONE OF OUR ADDRESSES
+		r = -EADDRNOTAVAIL;
 	else
 		r = h.ops->bind(stack, h.sock, addr, port);
 	h.ops->release(h.sock);
@@ -51,10 +72,13 @@ int socket_listen(struct stack *stack, int sockfd, int backlog)
 {
 	struct socket_handle h;
 	if (get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h) < 0)
-		return -1; // INVALID FD
+		return -EBADF;
 
-	int r = h.ops->listen ? h.ops->listen(stack, h.sock, backlog)
-			      : -2; // INVALID SOCKET TYPE: not an unconnected TCP socket
+	int r;
+	if (h.ops->listen)
+		r = h.ops->listen(stack, h.sock, backlog);
+	else
+		r = is_tcp_conn(h) ? -EINVAL : -EOPNOTSUPP;
 	h.ops->release(h.sock);
 	return r;
 }
@@ -66,11 +90,12 @@ int socket_connect(struct stack *stack, int sockfd, const ipv4_address_t addr, u
 	struct sockfd_manager *sockfd_mgr = stack->sock_manager->sockfd_manager;
 	struct socket_handle h;
 	if (get_socket_handle(sockfd_mgr, sockfd, &h) < 0)
-		return -1; // INVALID FD
+		return -EBADF;
 
 	if (!h.ops->connect) {
+		int r = is_tcp_conn(h) ? -EISCONN : -EOPNOTSUPP;
 		h.ops->release(h.sock);
-		return -2; // INVALID SOCKET TYPE: not an unconnected TCP socket
+		return r;
 	}
 
 	struct tcp_ipv4_conn *conn; // two references: one for the fd table, one for us
@@ -87,7 +112,7 @@ int socket_connect(struct stack *stack, int sockfd, const ipv4_address_t addr, u
 		release_tcp_conn(conn);
 		release_tcp_conn(conn);
 		h.ops->release(h.sock);
-		return -6; // CONNECTION FAILED
+		return -EBADF;
 	}
 	old.ops->release(old.sock); // the fd table's reference to the unconnected socket
 	h.ops->release(h.sock);
@@ -95,77 +120,62 @@ int socket_connect(struct stack *stack, int sockfd, const ipv4_address_t addr, u
 	tcp_lock_conn(conn);
 	while (conn->state != ESTABLISHED && conn->state != CLOSED)
 		pthread_cond_wait(&conn->estblshd_cond, &conn->lock);
-	r = conn->state == ESTABLISHED ? 0 : -6; // CONNECTION FAILED: refused, timed out or closed
+	r = conn->state == ESTABLISHED ? 0 : tcp_conn_error_locked(conn);
 	tcp_unlock_conn(conn);
 	release_tcp_conn(conn);
 	return r;
 }
 
-int receive(struct stack *stack, int sockfd, unsigned char *buff, size_t len)
+ssize_t receive(struct stack *stack, int sockfd, unsigned char *buff, size_t len)
 {
 	struct socket_handle h;
 	struct sockfd_manager *sockfd_mgr = stack->sock_manager->sockfd_manager;
-	int r = get_socket_handle(sockfd_mgr, sockfd, &h);
-	if (r < 0)
-		return -1; // INVALID FD
+	if (get_socket_handle(sockfd_mgr, sockfd, &h) < 0)
+		return -EBADF;
 
-	if (!h.ops->read_rcv_buffer) {
-		h.ops->release(h.sock);
-		return -2; // INVALID SOCKET TYPE
-	}
-
-	ssize_t bytes_read = h.ops->read_rcv_buffer(h.sock, len, buff);
+	ssize_t r = h.ops->read_rcv_buffer ? h.ops->read_rcv_buffer(h.sock, len, buff)
+					   : no_data_op(h);
 	h.ops->release(h.sock);
-	return bytes_read;
+	return r;
 }
 
-int receive_from(struct stack *stack,
-		 int sockfd,
-		 unsigned char *buff,
-		 size_t len,
-		 ipv4_address_t addr_out,
-		 uint16_t *port_out)
+ssize_t receive_from(struct stack *stack,
+		     int sockfd,
+		     unsigned char *buff,
+		     size_t len,
+		     ipv4_address_t addr_out,
+		     uint16_t *port_out)
 {
 	struct socket_handle h;
 	struct sockfd_manager *sockfd_mgr = stack->sock_manager->sockfd_manager;
-	int r = get_socket_handle(sockfd_mgr, sockfd, &h);
-	if (r < 0)
-		return -1; // INVALID FD
+	if (get_socket_handle(sockfd_mgr, sockfd, &h) < 0)
+		return -EBADF;
 
-	if (!h.ops->read_rcv_buffer_from) {
-		h.ops->release(h.sock);
-		return -2; // INVALID SOCKET TYPE
-	}
-
-	ssize_t bytes_read = h.ops->read_rcv_buffer_from(h.sock, len, buff, addr_out, port_out);
+	ssize_t r = h.ops->read_rcv_buffer_from
+			? h.ops->read_rcv_buffer_from(h.sock, len, buff, addr_out, port_out)
+			: no_data_op(h);
 	h.ops->release(h.sock);
-	return bytes_read;
+	return r;
 }
 
-int send_down(struct stack *stack, int sockfd, struct send_request *req)
+ssize_t send_down(struct stack *stack, int sockfd, struct send_request *req)
 {
 	struct socket_handle h;
 	struct sockfd_manager *sockfd_mgr = stack->sock_manager->sockfd_manager;
-	int r = get_socket_handle(sockfd_mgr, sockfd, &h);
-	if (r < 0)
-		return r;
+	if (get_socket_handle(sockfd_mgr, sockfd, &h) < 0)
+		return -EBADF;
 
-	if (!h.ops->write_to_snd_buffer) {
-		h.ops->release(h.sock);
-		return -2; // INVALID SOCK TYPE!
-	}
-
-	ssize_t written_bytes = h.ops->write_to_snd_buffer(stack, h.sock, req);
+	ssize_t r = h.ops->write_to_snd_buffer ? h.ops->write_to_snd_buffer(stack, h.sock, req)
+					       : no_data_op(h);
 	h.ops->release(h.sock);
-	return written_bytes;
+	return r;
 }
 
 int close_socket(struct stack *stack, int sockfd)
 {
 	struct socket_handle h;
-	int r = unassign_sock_h(stack->sock_manager->sockfd_manager, sockfd, &h);
-	if (r < 0)
-		return r;
+	if (unassign_sock_h(stack->sock_manager->sockfd_manager, sockfd, &h) < 0)
+		return -EBADF;
 
 	h.ops->close(stack, h.sock);
 	h.ops->release(h.sock);
@@ -175,30 +185,30 @@ int close_socket(struct stack *stack, int sockfd)
 int accept_connection(struct stack *stack, int sockfd)
 {
 	struct sockfd_manager *sockfd_mgr = stack->sock_manager->sockfd_manager;
-	int fd = get_sockfd(sockfd_mgr);
-	if (fd == -1)
-		return -1; // MAX FD REACHED
-
 	struct socket_handle lis_h;
-	int r = get_socket_handle(sockfd_mgr, sockfd, &lis_h);
-	if (r < 0) {
-		sockfd_free(sockfd_mgr, fd);
+	if (get_socket_handle(sockfd_mgr, sockfd, &lis_h) < 0)
+		return -EBADF;
+
+	if (!lis_h.ops->accept) {
+		int r = is_tcp_conn(lis_h) ? -EINVAL : -EOPNOTSUPP;
+		lis_h.ops->release(lis_h.sock);
 		return r;
 	}
 
-	if (!lis_h.ops->accept) {
+	int fd = get_sockfd(sockfd_mgr);
+	if (fd == -1) {
 		lis_h.ops->release(lis_h.sock);
-		sockfd_free(sockfd_mgr, fd);
-		return -2; // INVALID SOCKET TYPE
+		return -EMFILE;
 	}
 
-	struct tcp_ipv4_conn *conn = lis_h.ops->accept(
-	    lis_h.sock); // app takes over con ref from q, no need for extra retain
-
+	// app takes over the queue's reference to the connection
+	struct tcp_ipv4_conn *conn = lis_h.ops->accept(lis_h.sock);
 	if (!conn) {
+		// closed while waiting, or never listening
+		int r = tcp_listener_closed(lis_h.sock) ? -EBADF : -EINVAL;
 		lis_h.ops->release(lis_h.sock);
 		sockfd_free(sockfd_mgr, fd);
-		return -3; // NOT LISTENING, OR CLOSED
+		return r;
 	}
 	struct socket_handle conn_h = create_conn_sock_h(conn);
 	assign_sock_h(sockfd_mgr, fd, conn_h);
@@ -209,31 +219,29 @@ int accept_connection(struct stack *stack, int sockfd)
 int tcp_end_send(struct stack *stack, int sockfd)
 {
 	struct socket_handle h;
-	int r = get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h);
-	if (r < 0)
-		return r;
+	if (get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h) < 0)
+		return -EBADF;
 
-	if (!h.ops->end_snd) {
-		h.ops->release(h.sock);
-		return -2; // INVALID SOCKET TYPE
-	}
-	h.ops->end_snd(h.sock);
+	int r = 0;
+	if (h.ops->end_snd)
+		h.ops->end_snd(h.sock);
+	else
+		r = no_data_op(h);
 	h.ops->release(h.sock);
-	return 0;
+	return r;
 }
 
 int tcp_set_nagle(struct stack *stack, int sockfd, bool enabled)
 {
 	struct socket_handle h;
-	int r = get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h);
-	if (r < 0)
-		return r;
+	if (get_socket_handle(stack->sock_manager->sockfd_manager, sockfd, &h) < 0)
+		return -EBADF;
 
-	if (!h.ops->set_nagle) {
-		h.ops->release(h.sock);
-		return -2; // INVALID SOCKET TYPE
-	}
-	h.ops->set_nagle(h.sock, enabled);
+	int r = 0;
+	if (h.ops->set_nagle)
+		h.ops->set_nagle(h.sock, enabled);
+	else
+		r = -EOPNOTSUPP;
 	h.ops->release(h.sock);
-	return 0;
+	return r;
 }

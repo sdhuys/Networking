@@ -13,6 +13,7 @@
 #include "tcp_segment.h"
 #include "time.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -147,6 +148,11 @@ void tcp_close_listener(struct stack *stack, void *s)
 	}
 }
 
+bool tcp_listener_closed(void *s)
+{
+	return atomic_load(&((struct tcp_ipv4_listener *)s)->state) == TCP_SOCK_CLOSED;
+}
+
 struct tcp_ipv4_conn *tcp_lstnr_accept_conn(void *s)
 {
 	struct tcp_ipv4_listener *listener = (struct tcp_ipv4_listener *)s;
@@ -174,9 +180,9 @@ static int tcp_bind_locked(struct stack *stack,
 	struct socket_manager *mgr = stack->sock_manager;
 	int state = atomic_load(&l->state);
 	if (state == TCP_SOCK_CLOSED)
-		return -1; // CLOSED MEANWHILE
+		return -EBADF; // closed meanwhile
 	if (state != TCP_SOCK_UNBOUND)
-		return -5; // ALREADY BOUND
+		return -EINVAL; // already bound
 
 	if (addr)
 		memcpy(l->local_addr, addr, IPV4_ADDR_LEN);
@@ -186,7 +192,7 @@ static int tcp_bind_locked(struct stack *stack,
 	l->local_port = port;
 	if (!port || !add_to_tcp_listener_hashtable(mgr->tcp_ipv4_listener_htable, l)) {
 		memset(l->local_addr, 0, IPV4_ADDR_LEN); // still unbound, on any address
-		return -3;				 // ADDRESS IN USE, OR NO FREE PORT
+		return -EADDRINUSE;			 // address in use, or no free port
 	}
 	atomic_store(&l->state, TCP_SOCK_BOUND);
 	return 0;
@@ -214,13 +220,13 @@ int tcp_sock_listen(struct stack *stack, void *s, int backlog)
 	int state = atomic_load(&l->state);
 	int r = 0;
 	if (state == TCP_SOCK_CLOSED)
-		r = -1; // CLOSED MEANWHILE
+		r = -EBADF; // closed meanwhile
 	else if (state == TCP_SOCK_UNBOUND)
 		r = tcp_bind_locked(stack, l, NULL, 0);
 
 	if (r == 0 && !l->ready_q
 	    && !(l->ready_q = create_q(q_release_tcp_conn, q_retain_tcp_conn, cap)))
-		r = -4; // OUT OF MEMORY (the socket stays bound)
+		r = -ENOMEM; // the socket stays bound
 	if (r == 0) {
 		set_q_cap(l->ready_q, cap);
 		atomic_store(&l->state, TCP_SOCK_LISTENING);
@@ -271,34 +277,34 @@ static int tcp_connect_locked(struct stack *stack,
 	struct socket_manager *mgr = stack->sock_manager;
 	int state = atomic_load(&l->state);
 	if (state == TCP_SOCK_CLOSED)
-		return -1; // CLOSED MEANWHILE
+		return -EBADF; // closed meanwhile
 	if (state == TCP_SOCK_LISTENING)
-		return -2; // A LISTENING SOCKET DOESN'T CONNECT
+		return -EISCONN; // a listening socket doesn't connect (as in Linux)
 
 	struct tcp_conn_id id = {.extern_port = port};
 	memcpy(id.extern_addr, addr, IPV4_ADDR_LEN);
 	struct route *route = NULL;
 	if (!get_route(stack->routing_table, id.extern_addr, &route))
-		return -5; // UNROUTABLE
+		return -ENETUNREACH;
 
 	// an unbound socket's address is 0.0.0.0, as for one bound to any address
 	if (!pick_source_addr(stack, route, addr, l->local_addr, id.loc_addr))
-		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
+		return -EINVAL; // the bound address can't reach it (127.x off loopback)
 
 	bool bound = state == TCP_SOCK_BOUND;
 	if (bound) {
 		id.loc_port = l->local_port;
 		if (tcp_conn_id_used(mgr, &id))
-			return -3; // ALREADY CONNECTED THERE
+			return -EADDRNOTAVAIL; // already connected there from this port
 	} else {
 		struct connect_port_ctx ctx = {.mgr = mgr, .id = &id};
 		if (!pick_ephemeral_port(mgr, addr, port, connect_port_free, &ctx))
-			return -3; // NO FREE PORT
+			return -EADDRNOTAVAIL; // no free port
 	}
 
 	struct tcp_ipv4_conn *conn = create_init_tcp_connection(&id, stack->tcp_layer, route);
 	if (!conn)
-		return -4; // OUT OF MEMORY
+		return -ENOMEM;
 
 	conn->nagle = atomic_load(&l->nagle);
 	retain_tcp_conn(conn); // the fd table's
@@ -306,7 +312,7 @@ static int tcp_connect_locked(struct stack *stack,
 	if (!add_to_tcp_conn_hashtable(mgr->tcp_ipv4_conn_htable, conn)) {
 		tcp_transition_to_state(conn, CLOSED);
 		release_tcp_conn(conn);
-		return -3; // TAKEN MEANWHILE (or out of memory)
+		return -EADDRNOTAVAIL; // taken meanwhile (or out of memory)
 	}
 	retain_tcp_conn(conn); // the caller's
 

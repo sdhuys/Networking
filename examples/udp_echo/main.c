@@ -6,6 +6,7 @@
 
 #include "api.h"
 #include "log.h"
+#include <string.h>
 
 #define ECHO_PORT 9001
 
@@ -28,7 +29,7 @@ int main(void)
 	int fd = open_socket(stack, SOCK_UDP);
 	int b = fd < 0 ? fd : socket_bind(stack, fd, NULL, ECHO_PORT);
 	if (b < 0) {
-		LOG_ERR("udp_echo", "opening port %d failed: %d", ECHO_PORT, b);
+		LOG_ERR("udp_echo", "opening port %d failed: %s", ECHO_PORT, strerror(-b));
 		return 3;
 	}
 	LOG_INFO("udp_echo", "echoing on " IPV4_FMT ":%d", IPV4_ARGS(cfg.stack_ip), ECHO_PORT);
@@ -36,13 +37,13 @@ int main(void)
 	unsigned char buf[2048];
 	for (;;) {
 		struct send_request req;
-		int n = receive_from(stack, fd, buf, sizeof(buf), req.dest_ip, &req.dest_port);
+		ssize_t n = receive_from(stack, fd, buf, sizeof(buf), req.dest_ip, &req.dest_port);
 		if (n < 0) {
-			LOG_ERR("udp_echo", "receive failed: %d", n);
+			LOG_ERR("udp_echo", "receive failed: %s", strerror((int)-n));
 			return 4;
 		}
 		LOG_INFO("udp_echo",
-			 "%d bytes from " IPV4_FMT ":%u",
+			 "%zd bytes from " IPV4_FMT ":%u",
 			 n,
 			 IPV4_ARGS(req.dest_ip),
 			 req.dest_port);
@@ -50,11 +51,11 @@ int main(void)
 			continue; // nothing to send back
 		req.data = buf;
 		req.len = (size_t)n;
-		int r = send_down(stack, fd, &req);
+		ssize_t r = send_down(stack, fd, &req);
 		if (r < 0)
 			LOG_WARN("udp_echo",
-				 "echo to " IPV4_FMT " failed: %d",
+				 "echo to " IPV4_FMT " failed: %s",
 				 IPV4_ARGS(req.dest_ip),
-				 r);
+				 strerror((int)-r));
 	}
 }

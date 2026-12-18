@@ -140,9 +140,12 @@ A process can run more than one stack, each on its own tap. They share one packe
 
 ### Sockets
 
-The calls follow BSD sockets, with the stack as the first argument. Every call returns a negative
-number on failure; `-1` is a bad fd and `-2` a socket of the wrong type for the call. The other
-codes differ per call and are listed in `api.h`.
+The calls follow BSD sockets, with the stack as the first argument. Every call returns a
+negative errno value on failure, with the meaning Linux gives it: `-EBADF` for an fd that isn't
+open (or that another thread closed during the call), `-EOPNOTSUPP` for something the socket's
+type doesn't do, `-ENOTCONN` for data calls on a TCP socket that isn't connected,
+`-ECONNREFUSED`, `-ECONNRESET` and `-ETIMEDOUT` for why a connection ended, and so on. `api.h`
+lists the codes for each call. `strerror(-r)` turns one into a message.
 
 | Call | What it does |
 |---|---|
@@ -151,12 +154,12 @@ codes differ per call and are listed in `api.h`.
 | `socket_listen(s, fd, backlog)` | TCP; `backlog` <= 0 means 128 |
 | `accept_connection(s, fd)` | TCP; blocks until a connection is ready and returns its fd |
 | `socket_connect(s, fd, addr, port)` | TCP; blocks until the handshake completes or fails. An unbound socket gets an ephemeral port (RFC 6056) |
-| `send_down(s, fd, &req)` | TCP: blocks until there is room in the send buffer, then returns how much it took (it may be less than asked). UDP and ICMP: sends one datagram to `req.dest_ip` / `req.dest_port` |
+| `send_down(s, fd, &req)` | TCP: blocks until there is room in the send buffer, then returns how much it took (it may be less than asked). UDP and ICMP: sends one datagram to `req.dest_ip` / `req.dest_port`, whole or not at all (`-EMSGSIZE` if it doesn't fit one packet) |
 | `receive(s, fd, buf, len)` | TCP; blocks until data arrives. 0 means the peer closed its side |
 | `receive_from(s, fd, buf, len, addr, &port)` | UDP and ICMP; one datagram and its sender |
 | `tcp_end_send(s, fd)` | TCP; sends FIN, like `shutdown(SHUT_WR)`. Receiving continues |
 | `tcp_set_nagle(s, fd, on)` | TCP; off by default. On a listener, applies to connections created after the call |
-| `close_socket(s, fd)` | Closes and frees the fd. Threads blocked on it wake with an error. A TCP connection with unread data is reset; otherwise it closes gracefully in the background |
+| `close_socket(s, fd)` | Closes and frees the fd. Threads blocked on it wake with `-EBADF`. A TCP connection with unread data is reset; otherwise it closes gracefully in the background |
 
 Addresses work as on Linux. A socket bound to one of the stack's addresses receives only what is
 sent to that address and sends from it. A wildcard socket receives what no exact-address socket
@@ -177,13 +180,13 @@ socket_listen(s, l, 0);
 for (;;) {
     int c = accept_connection(s, l);
     unsigned char buf[4096];
-    int n;
+    ssize_t n;
     while ((n = receive(s, c, buf, sizeof(buf))) > 0) {
         struct send_request req = {.data = buf, .len = (size_t)n};
         for (size_t done = 0; done < (size_t)n; ) {
             req.data = buf + done;
             req.len = (size_t)n - done;
-            int w = send_down(s, c, &req);
+            ssize_t w = send_down(s, c, &req);
             if (w <= 0)
                 break;
             done += (size_t)w;
@@ -406,8 +409,6 @@ do:
   work.
 - **Blocking out of the core.** The core would return "would block" and raise readiness events,
   leaving the waiting to the platform: wait queues in the kernel, an event loop on bare metal.
-- **Errors.** Negative errno values (`-EBADF`, `-EADDRINUSE` and so on) from the API, with
-  `ssize_t` from `receive` and `send_down`.
 - **Interfaces.** Receive on every interface, not just the first, and take an interface down after
   a persistent read error.
 - **Protocol features**, in rough order: ICMP errors and Path MTU discovery, the rest of the socket

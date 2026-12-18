@@ -48,15 +48,15 @@ static void *receiver(void *arg)
 		struct echo e;
 		ipv4_address_t from;
 		uint16_t id;
-		int n = receive_from(stack, sock, (unsigned char *)&e, sizeof(e), from, &id);
+		ssize_t n = receive_from(stack, sock, (unsigned char *)&e, sizeof(e), from, &id);
 		if (n < 0)
 			return NULL;
-		if (n < 8 + (int)sizeof(struct timespec))
+		if (n < 8 + (ssize_t)sizeof(struct timespec))
 			continue; // too short to be one of ours
 		struct timespec sent;
 		memcpy(&sent, e.payload, sizeof(sent));
 		atomic_fetch_add(&received, 1);
-		printf("%d bytes from " IPV4_FMT ": icmp_seq=%u time=%.2f ms\n",
+		printf("%zd bytes from " IPV4_FMT ": icmp_seq=%u time=%.2f ms\n",
 		       n,
 		       IPV4_ARGS(from),
 		       ntohs(e.seq),
@@ -89,7 +89,7 @@ int main(int argc, char **argv)
 		return 2;
 	sock = open_socket(stack, SOCK_ICMP); // the first send picks a free echo identifier
 	if (sock < 0) {
-		LOG_ERR("ping", "opening a ping socket failed: %d", sock);
+		LOG_ERR("ping", "opening a ping socket failed: %s", strerror(-sock));
 		return 3;
 	}
 	pthread_t t;
@@ -104,9 +104,9 @@ int main(int argc, char **argv)
 		memcpy(e.payload, &now, sizeof(now));
 		struct send_request req = {.data = (unsigned char *)&e, .len = sizeof(e)};
 		memcpy(req.dest_ip, target, IPV4_ADDR_LEN);
-		int r = send_down(stack, sock, &req);
+		ssize_t r = send_down(stack, sock, &req);
 		if (r < 0)
-			LOG_ERR("ping", "sending icmp_seq=%d failed: %d", seq, r);
+			LOG_ERR("ping", "sending icmp_seq=%d failed: %s", seq, strerror((int)-r));
 		sleep(1); // the last reply gets a second too
 	}
 

@@ -196,7 +196,7 @@ TEST_F(Handshake, ActiveOpenRefusedByRst)
 	peer_send(c, RST | ACK);
 	auto r = connect.wait(2000);
 	ASSERT_TRUE(r.has_value());
-	EXPECT_EQ(*r, -6) << "connect returns -6 when the connection fails";
+	EXPECT_EQ(*r, -ECONNREFUSED) << "connect returns -ECONNREFUSED when the peer resets";
 	EXPECT_FALSE(exists(c)) << "a refused connection must be removed";
 }
 
@@ -277,7 +277,7 @@ TEST_F(Handshake, ConnectGivesUpAfterSynRetries)
 		advance(1000, 50);
 	auto r = connect.wait(100);
 	ASSERT_TRUE(r.has_value()) << "connect never gave up on an unanswered SYN";
-	EXPECT_EQ(*r, -6);
+	EXPECT_EQ(*r, -ETIMEDOUT);
 	drain_out();
 }
 
@@ -340,7 +340,7 @@ TEST_F(Handshake, RstWithRightAckRefusesWhateverItsSeq)
 	peer_send(c, RST | ACK);
 	auto r = connect.wait(2000);
 	ASSERT_TRUE(r.has_value());
-	EXPECT_EQ(*r, -6) << "connect returns -6 when the connection is refused";
+	EXPECT_EQ(*r, -ECONNREFUSED);
 	EXPECT_FALSE(exists(c));
 	expect_nothing_out("never reply to a RST");
 }

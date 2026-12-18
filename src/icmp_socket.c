@@ -20,6 +20,7 @@
 #include "udp_hashtable.h"
 #include "udp_socket.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <string.h>
 
 // the longest message that fits a packet buffer behind the IPv4 and Ethernet headers
@@ -56,29 +57,30 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 	bool closed = socket->state == UDP_CLOSED;
 	pthread_mutex_unlock(&socket->lock);
 	if (closed)
-		return -1; // SOCKET CLOSED
+		return -EBADF; // closed meanwhile
 
 	const unsigned char *msg = req->data;
-	if (!msg || req->len < sizeof(struct icmp_header) || req->len > ICMP_MAX_MESSAGE
-	    || msg[0] != ECHO_REQUEST || msg[1] != 0)
-		return -2; // INVALID DATA: only whole echo requests
+	if (msg && req->len > ICMP_MAX_MESSAGE)
+		return -EMSGSIZE;
+	if (!msg || req->len < sizeof(struct icmp_header) || msg[0] != ECHO_REQUEST || msg[1] != 0)
+		return -EINVAL; // only whole echo requests
 
 	int b = udp_autobind(stack, socket);
 	if (b < 0)
-		return b == -1 ? -1 : -6; // CLOSED MEANWHILE, OR NO FREE IDENTIFIER
+		return b == -EBADF ? b : -EAGAIN; // closed meanwhile, or no free identifier
 
 	struct pkt *p = allocate_pkt();
 	if (!p)
-		return -3; // PKT POOL EXHAUSTED
+		return -ENOBUFS; // packet pool empty
 	if (!get_route(stack->routing_table, req->dest_ip, &p->meta.route)) {
 		release_pkt(p);
-		return -5; // UNROUTABLE
+		return -ENETUNREACH;
 	}
 
 	if (!pick_source_addr(
 		stack, p->meta.route, req->dest_ip, socket->local_addr, p->meta.src_ip)) {
 		release_pkt(p);
-		return -5; // UNROUTABLE FROM THE BOUND ADDRESS
+		return -EINVAL; // the bound address can't reach it (127.x off loopback)
 	}
 	memcpy(p->meta.dest_ip, req->dest_ip, IPV4_ADDR_LEN);
 	p->meta.protocol = P_ICMP;
@@ -96,7 +98,7 @@ static ssize_t icmp_write_to_snd_buffer(struct stack *stack, void *s, struct sen
 
 	if (!write_to_pkt_buffer(socket->snd_buffer, p)) {
 		release_pkt(p);
-		return -4; // PKT BUFFER FULL
+		return -EAGAIN; // the socket's send ring is full
 	}
 	notify_socket_readable_snd(stack->sock_manager, socket, &icmp_socket_ops);
 	return req->len;

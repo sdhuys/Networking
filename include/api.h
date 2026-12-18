@@ -2,9 +2,11 @@
 #include "address_types.h"
 #include "send_request.h"
 #include "socket_types.h"
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 struct stack;
 
@@ -75,36 +77,62 @@ void stack_destroy(struct stack *stack);
 // no socket bound to the exact address takes, and sends from the outgoing interface's
 // address. Sockets can share a port when their addresses differ.
 //
-// Each call returns a negative number on failure. -1 is a bad fd, and -2 a socket of the
-// wrong kind for the call (a connected or listening TCP socket can't bind, for instance).
+// Each call returns a negative errno value on failure (<errno.h>, as the kernel does), with
+// one meaning for each, as in Linux:
+//	-EBADF       not an open fd, or closed by another thread during the call: a thread
+//	             blocked in a call on the socket wakes up with it
+//	-EOPNOTSUPP  not something this type of socket does (listen on a UDP socket...)
+//	-ENOTCONN    a TCP socket that isn't connected, for receive, send_down, tcp_end_send
+//	-EINVAL      a bad argument, or the wrong state (bind on a bound socket...)
+// The others are listed with each call.
 
-// the fd of a new socket, not bound yet. -1 no free fd, -2 out of memory
+// the fd of a new socket, not bound yet. -EMFILE no free fd, -ENOMEM, -EINVAL unknown type
 int open_socket(struct stack *stack, socket_type type);
 // addr: one of the stack's addresses (the tap's, or any in 127.0.0.0/8), or NULL (or 0.0.0.0)
-// for any. port: 0 for a free one (49152-65535). -3 address in use or no free port, -4 not one
-// of the stack's addresses, -5 already bound
+// for any. port: 0 for a free one (49152-65535). -EADDRINUSE address in use or no free port,
+// -EADDRNOTAVAIL not one of the stack's addresses, -EINVAL already bound
 int socket_bind(struct stack *stack, int sockfd, const ipv4_address_t addr, uint16_t port);
 // TCP. backlog: the connections that can wait for accept_connection, <= 0 for 128. An
-// unbound socket gets any address and a free port. -3 no free port, -4 out of memory
+// unbound socket gets any address and a free port. -EADDRINUSE no free port, -ENOMEM,
+// -EINVAL a connection
 int socket_listen(struct stack *stack, int sockfd, int backlog);
-// TCP. Blocks until the connection is up; the socket then sends and receives. 0, or -3 already
-// connected there from the bound port (or no free port), -4 out of memory, -5 no route (or
-// none from the bound address), -6 refused, timed out or closed meanwhile. After a failure,
-// only close_socket is left
+// TCP. Blocks until the connection is up; the socket then sends and receives. 0, or
+//	-EADDRNOTAVAIL   already connected there from the bound port, or no free port
+//	-ENETUNREACH     no route; -EINVAL if the bound address can't be used on it (127.x)
+//	-ECONNREFUSED    the peer answered with a RST
+//	-ETIMEDOUT       no answer to the SYN and its retransmissions
+//	-EISCONN         connected or listening already
+//	-ENOMEM
+// After a failure, only close_socket is left
 int socket_connect(struct stack *stack, int sockfd, const ipv4_address_t addr, uint16_t port);
-// TCP. The fd of the next connection; blocks until there is one. -3 not listening or closed
+// TCP. The fd of the next connection; blocks until there is one. -EINVAL not listening,
+// -EMFILE no free fd
 int accept_connection(struct stack *stack, int sockfd);
-int receive(struct stack *stack, int sockfd, unsigned char *buff, size_t len);
-int receive_from(struct stack *stack,
-		 int sockfd,
-		 unsigned char *buff,
-		 size_t len,
-		 ipv4_address_t addr_out,
-		 uint16_t *port_out);
-int send_down(struct stack *stack, int sockfd, struct send_request *req);
-// Threads blocked on the socket wake up: receive and receive_from return -1, accept_connection
-// -3, socket_connect -6. Datagrams nobody read are dropped.
+// TCP: what has arrived, up to len bytes; blocks until there is something. 0 once the peer
+// has closed its side and everything before was read. -ECONNRESET the peer reset the
+// connection, -ETIMEDOUT it stopped answering, -ECONNABORTED we aborted it (a listener
+// closing before accept, stack_destroy...). UDP and ping sockets: one datagram, cut to len
+ssize_t receive(struct stack *stack, int sockfd, unsigned char *buff, size_t len);
+// UDP and ping sockets: one datagram, cut to len, and where it came from. Blocks until one
+// arrives
+ssize_t receive_from(struct stack *stack,
+		     int sockfd,
+		     unsigned char *buff,
+		     size_t len,
+		     ipv4_address_t addr_out,
+		     uint16_t *port_out);
+// TCP: blocks until the send buffer has room, then takes as much of req->data as fits: the
+// count, maybe less than req->len. -EPIPE after tcp_end_send, and the receive errors after
+// an abort. UDP and ping sockets: one datagram to req->dest_ip (and req->dest_port), whole
+// or not at all.
+//	-EMSGSIZE     too big for one packet (no fragmentation)
+//	-ENETUNREACH  no route; -EINVAL if the bound address can't be used on it (127.x)
+//	-EAGAIN       the socket's send queue is full, or (first send) no free port
+//	-ENOBUFS      the stack is out of packet buffers
+ssize_t send_down(struct stack *stack, int sockfd, struct send_request *req);
+// Threads blocked on the socket wake up with -EBADF. Datagrams nobody read are dropped.
 int close_socket(struct stack *stack, int sockfd);
+// TCP: sends a FIN once the data before it is sent (shutdown(SHUT_WR)). Receiving goes on
 int tcp_end_send(struct stack *stack, int sockfd);
 // Nagle's algorithm, off by default. Set before connect, it applies to the connection; set
 // on a listening socket, to the connections it accepts from then on.

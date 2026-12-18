@@ -21,6 +21,7 @@
 #include "window_helpers.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,8 @@ static inline bool tcp_state_accepts_data(tcp_connection_state s)
 static void tcp_flag_conn_aborted(struct tcp_ipv4_conn *conn)
 {
 	conn->aborted = true;
+	if (!conn->err)
+		conn->err = ECONNABORTED; // no reason recorded: aborted on our side
 
 	pthread_cond_broadcast(&conn->snd_buffer.cond);
 	pthread_cond_broadcast(&conn->rcv_buffer.cond);
@@ -121,6 +124,13 @@ static void tcp_reset_conn_locked(struct tcp_ipv4_conn *conn,
 	conn->ack_pending = false;
 	tcp_flag_conn_aborted(conn);
 	tcp_set_state_locked(conn, CLOSED, d);
+}
+
+int tcp_conn_error_locked(struct tcp_ipv4_conn *conn)
+{
+	if (conn->user_closed)
+		return -EBADF;
+	return conn->err ? -conn->err : -ECONNABORTED;
 }
 
 // send_rst: true for aborts the peer doesn't know about (queued when the listener closes, fd closed
@@ -623,6 +633,7 @@ static pkt_result tcp_process_syn_sent(struct pkt *p,
 	if (flags & TCP_RST) {
 		if (!(flags & TCP_ACK))
 			return INVALID_RST_DROPPED;
+		conn->err = ECONNREFUSED;
 		out_d->abort = true;
 		return TCP_CONN_REFUSED;
 	}
@@ -764,6 +775,7 @@ pkt_result process_tcp_segment(struct pkt *p,
 		// RST processing
 		if (flags & TCP_RST) {
 			if (seg_seq == rcv_next) {
+				conn->err = ECONNRESET;
 				out_d->abort = true;
 				return INC_RST_CONN_DEAD;
 			}
@@ -1032,6 +1044,7 @@ void zwp_callback(void *c)
 			 CONN_FMT " %d zero window probes unanswered, aborting",
 			 CONN_ARGS(conn),
 			 TCP_ZWP_UNANSWERED_MAX);
+		conn->err = ETIMEDOUT;
 		d.abort = true;
 		pthread_mutex_unlock(&conn->lock);
 		tcp_execute_deffered_work(conn, &d);
@@ -1127,6 +1140,7 @@ void rto_callback(void *c)
 				 CONN_FMT " no ACK after %u retransmission timeouts, aborting",
 				 CONN_ARGS(conn),
 				 (unsigned)limit);
+			conn->err = ETIMEDOUT;
 			d.abort = true; // peer gone: give up (RFC 9293, 3.8.3)
 			pthread_mutex_unlock(&conn->lock);
 			tcp_execute_deffered_work(conn, &d);
@@ -1879,8 +1893,9 @@ void tcp_close_conn(struct stack *stack, void *sock)
 
 ssize_t tcp_write_to_snd_buff(struct stack *stack, void *sock, struct send_request *req)
 {
-	if (!stack || !sock || !req->data || req->len < 1)
-		return -1;
+	(void)stack; // part of the socket_ops signature
+	if (!req || !req->data || req->len < 1)
+		return -EINVAL;
 
 	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
 	struct tcp_deferred_work d = {0};
@@ -1889,6 +1904,9 @@ ssize_t tcp_write_to_snd_buff(struct stack *stack, void *sock, struct send_reque
 	ssize_t r = blocking_write_to_snd_buff(&conn->snd_buffer, req->data, req->len, conn);
 	if (r > 0)
 		d.notify_TX_snd = true;
+	else if (r < 0)
+		// aborted or closed: why. Otherwise our FIN is queued already (end_send)
+		r = conn->aborted || conn->user_closed ? tcp_conn_error_locked(conn) : -EPIPE;
 	pthread_mutex_unlock(&conn->lock);
 	tcp_execute_deffered_work(conn, &d);
 	return r;
@@ -1896,8 +1914,8 @@ ssize_t tcp_write_to_snd_buff(struct stack *stack, void *sock, struct send_reque
 
 ssize_t tcp_read_from_rcv_buff(void *sock, size_t len, unsigned char *buff)
 {
-	if (!sock || len < 1 || !buff)
-		return -1;
+	if (len < 1 || !buff)
+		return -EINVAL;
 	struct tcp_ipv4_conn *conn = (struct tcp_ipv4_conn *)sock;
 	struct tcp_deferred_work d = {0};
 	pthread_mutex_lock(&conn->lock);
@@ -1905,6 +1923,11 @@ ssize_t tcp_read_from_rcv_buff(void *sock, size_t len, unsigned char *buff)
 	struct byte_reassembly_rcv_buffer *b = &conn->rcv_buffer;
 
 	ssize_t r = blocking_read_from_rcv_buff(&conn->rcv_buffer, buff, len);
+	if (r < 0) {
+		r = tcp_conn_error_locked(conn); // aborted, or closed meanwhile
+		pthread_mutex_unlock(&conn->lock);
+		return r;
+	}
 	uint32_t peer_room = b->rcv_wnd; // what the peer may still send
 	b->rcv_wnd = calc_rcv_wnd_sws(conn);
 

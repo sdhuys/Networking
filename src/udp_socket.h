@@ -52,7 +52,7 @@ void udp_retain(void *s);
 void udp_release(void *s);
 ssize_t udp_write_to_snd_buffer(struct stack *stack, void *s, struct send_request *req);
 ssize_t udp_read_rcv_buffer(void *s, size_t len, unsigned char *buff);
-int udp_read_rcv_buffer_from(
+ssize_t udp_read_rcv_buffer_from(
     void *s, size_t len, unsigned char *buff, ipv4_address_t addr_out, uint16_t *port_out);
 void lock_socket(void *s);
 void unlock_socket(void *s);

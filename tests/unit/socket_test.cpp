@@ -66,17 +66,19 @@ TEST_F(Sockets, BindTakesAnAddressOnlyOnce)
 {
 	int a = th_udp_socket(st);
 	ASSERT_EQ(th_bind(st, a, nullptr, 6810), 0);
-	EXPECT_EQ(th_bind(st, a, nullptr, 6811), -5) << "a socket binds once";
+	EXPECT_EQ(th_bind(st, a, nullptr, 6811), -EINVAL) << "a socket binds once";
 
 	int b = th_udp_socket(st);
-	EXPECT_EQ(th_bind(st, b, nullptr, 6810), -3) << "any address twice on one port";
-	EXPECT_EQ(th_bind(st, b, "0.0.0.0", 6810), -3) << "0.0.0.0 is any address too";
-	EXPECT_EQ(th_bind(st, b, "10.0.0.9", 6810), -4) << "not one of the stack's addresses";
+	EXPECT_EQ(th_bind(st, b, nullptr, 6810), -EADDRINUSE) << "any address twice on one port";
+	EXPECT_EQ(th_bind(st, b, "0.0.0.0", 6810), -EADDRINUSE) << "0.0.0.0 is any address too";
+	EXPECT_EQ(th_bind(st, b, "10.0.0.9", 6810), -EADDRNOTAVAIL)
+	    << "not one of the stack's addresses";
 	EXPECT_EQ(th_bind(st, b, "127.0.0.1", 6810), 0)
 	    << "a specific address next to the wildcard";
 
 	int c = th_udp_socket(st);
-	EXPECT_EQ(th_bind(st, c, "127.0.0.1", 6810), -3) << "the same specific address twice";
+	EXPECT_EQ(th_bind(st, c, "127.0.0.1", 6810), -EADDRINUSE)
+	    << "the same specific address twice";
 	EXPECT_EQ(th_bind(st, c, STACK_IP, 6810), 0) << "another specific address";
 
 	int d = th_udp_socket(st);
@@ -87,10 +89,10 @@ TEST_F(Sockets, BindTakesAnAddressOnlyOnce)
 	int t = th_tcp_socket(st);
 	EXPECT_EQ(th_bind(st, t, nullptr, 6810), 0) << "TCP ports are apart from UDP's";
 	int t2 = th_tcp_socket(st);
-	EXPECT_EQ(th_bind(st, t2, nullptr, 6810), -3) << "the same rules for TCP";
+	EXPECT_EQ(th_bind(st, t2, nullptr, 6810), -EADDRINUSE) << "the same rules for TCP";
 	EXPECT_EQ(th_bind(st, t2, STACK_IP, 6810), 0);
 
-	EXPECT_EQ(th_bind(st, -1, nullptr, 6813), -1) << "not an open socket";
+	EXPECT_EQ(th_bind(st, -1, nullptr, 6813), -EBADF) << "not an open socket";
 	for (int fd : {a, b, c, d, e, t, t2})
 		th_close(st, fd);
 
@@ -103,12 +105,12 @@ TEST_F(Sockets, LoopbackAddressNeverLeavesThroughTheWire)
 {
 	int u = th_udp_socket(st);
 	ASSERT_EQ(th_bind(st, u, "127.0.0.1", 6814), 0);
-	EXPECT_EQ(udp_send(u, {1}, PEER_IP, 7777), -5);
+	EXPECT_EQ(udp_send(u, {1}, PEER_IP, 7777), -EINVAL);
 	EXPECT_TRUE(take_raw_frames().empty());
 
 	int t = th_tcp_socket(st);
 	ASSERT_EQ(th_bind(st, t, "127.0.0.1", 6814), 0);
-	EXPECT_EQ(th_sock_connect(st, t, PEER_IP, 80), -5);
+	EXPECT_EQ(th_sock_connect(st, t, PEER_IP, 80), -EINVAL);
 	EXPECT_TRUE(take_raw_frames().empty());
 	th_close(st, u);
 	th_close(st, t);
@@ -136,12 +138,13 @@ TEST_F(Sockets, AnyLoopbackAddressCanBeBound)
 	take_raw_frames();
 	EXPECT_EQ(th_drain_ingress(st), 1u);
 	EXPECT_EQ(udp_read(any).src, ip("127.0.0.2")) << "and it sends from it";
-	EXPECT_EQ(udp_send(lo2, {4}, PEER_IP, 7777), -5) << "but never through the wire";
+	EXPECT_EQ(udp_send(lo2, {4}, PEER_IP, 7777), -EINVAL) << "but never through the wire";
 
 	int t = th_tcp_socket(st);
 	EXPECT_EQ(th_bind(st, t, "127.200.1.1", 6818), 0) << "TCP too";
 	int outside = th_udp_socket(st);
-	EXPECT_EQ(th_bind(st, outside, "128.0.0.1", 6818), -4) << "just past the loopback range";
+	EXPECT_EQ(th_bind(st, outside, "128.0.0.1", 6818), -EADDRNOTAVAIL)
+	    << "just past the loopback range";
 	for (int fd : {lo2, any, sender, t, outside})
 		th_close(st, fd);
 }
@@ -152,7 +155,7 @@ TEST_F(Sockets, FailedBindLeavesTheSocketUnbound)
 	int owner = th_udp_socket(st);
 	ASSERT_EQ(th_bind(st, owner, "127.0.0.1", 6816), 0);
 	int u = th_udp_socket(st);
-	ASSERT_EQ(th_bind(st, u, "127.0.0.1", 6816), -3);
+	ASSERT_EQ(th_bind(st, u, "127.0.0.1", 6816), -EADDRINUSE);
 	ASSERT_EQ(udp_send(u, {1}, PEER_IP, 7777), 1) << "not left on 127.0.0.1";
 	auto out = sent(is_udp);
 	ASSERT_EQ(out.size(), 1u);
@@ -162,7 +165,7 @@ TEST_F(Sockets, FailedBindLeavesTheSocketUnbound)
 	int t_owner = th_tcp_socket(st);
 	ASSERT_EQ(th_bind(st, t_owner, "127.0.0.1", 6816), 0);
 	int t = th_tcp_socket(st);
-	ASSERT_EQ(th_bind(st, t, "127.0.0.1", 6816), -3);
+	ASSERT_EQ(th_bind(st, t, "127.0.0.1", 6816), -EADDRINUSE);
 	Pending<int> conn([this, t] { return th_sock_connect(st, t, PEER_IP, 80); });
 	TcpSegment syn = wait_out("SYN");
 	EXPECT_EQ(syn.src_ip, ip(STACK_IP)) << "not left on 127.0.0.1";
@@ -175,7 +178,7 @@ TEST_F(Sockets, FailedBindLeavesTheSocketUnbound)
 	peer_send(c, RST | ACK);
 	auto r = conn.wait(2000);
 	ASSERT_TRUE(r.has_value());
-	EXPECT_EQ(*r, -6) << "refused";
+	EXPECT_EQ(*r, -ECONNREFUSED) << "refused";
 	for (int fd : {owner, u, t_owner, t})
 		th_close(st, fd);
 }
@@ -286,7 +289,7 @@ TEST_F(Sockets, BoundSocketGetsNoConnectionsUntilItListens)
 	ASSERT_EQ(th_bind(st, t, nullptr, 7001), 0);
 	auto a = call_with_timeout<int>([this, t] { return th_accept(st, t); }, 2000);
 	ASSERT_TRUE(a.has_value()) << "accept on a socket that isn't listening returns at once";
-	EXPECT_EQ(*a, -3);
+	EXPECT_EQ(*a, -EINVAL);
 
 	PeerConn c;
 	c.stack_port = 7001;
@@ -297,12 +300,13 @@ TEST_F(Sockets, BoundSocketGetsNoConnectionsUntilItListens)
 	EXPECT_EQ(r.flags, RST | ACK) << "only bound, it's a closed port to the peer";
 
 	int other = th_tcp_socket(st);
-	EXPECT_EQ(th_bind(st, other, nullptr, 7001), -3) << "but it owns the port";
+	EXPECT_EQ(th_bind(st, other, nullptr, 7001), -EADDRINUSE) << "but it owns the port";
 
 	ASSERT_EQ(th_sock_listen(st, t, 0), 0);
 	open_passive(t, 7001, 40111);
-	EXPECT_EQ(th_bind(st, t, nullptr, 7002), -5) << "a listening socket is bound";
-	EXPECT_EQ(th_sock_connect(st, t, PEER_IP, 80), -2) << "a listening socket doesn't connect";
+	EXPECT_EQ(th_bind(st, t, nullptr, 7002), -EINVAL) << "a listening socket is bound";
+	EXPECT_EQ(th_sock_connect(st, t, PEER_IP, 80), -EISCONN)
+	    << "a listening socket doesn't connect";
 	th_close(st, other);
 	th_close(st, t);
 }
@@ -328,7 +332,7 @@ TEST_F(Sockets, ConnectWithoutBindPicksAFreePort)
 		peer_send(c, RST | ACK);
 		auto r = conn.wait(2000);
 		ASSERT_TRUE(r.has_value());
-		EXPECT_EQ(*r, -6) << "refused";
+		EXPECT_EQ(*r, -ECONNREFUSED) << "refused";
 	}
 }
 
@@ -357,7 +361,7 @@ TEST_F(Sockets, CloseStopsAConnectThatIsWaiting)
 	EXPECT_EQ(th_close(st, fd), 0);
 	auto r = conn.wait(2000);
 	ASSERT_TRUE(r.has_value()) << "closing the socket must wake its connect";
-	EXPECT_EQ(*r, -6);
+	EXPECT_EQ(*r, -EBADF);
 
 	PeerConn c;
 	c.stack_port = syn.src_port;
@@ -456,7 +460,7 @@ TEST_F(Sockets, CloseWakesABlockedUdpReceive)
 	EXPECT_EQ(th_close(st, u), 0);
 	auto got = r.wait(2000);
 	ASSERT_TRUE(got.has_value()) << "close must wake it";
-	EXPECT_EQ(*got, -1);
+	EXPECT_EQ(*got, -EBADF);
 }
 
 TEST_F(Sockets, CloseWakesABlockedPingReceive)
@@ -467,7 +471,7 @@ TEST_F(Sockets, CloseWakesABlockedPingReceive)
 	EXPECT_EQ(th_close(st, p), 0);
 	auto got = r.wait(2000);
 	ASSERT_TRUE(got.has_value()) << "close must wake it";
-	EXPECT_EQ(*got, -1);
+	EXPECT_EQ(*got, -EBADF);
 }
 
 TEST_F(Sockets, CloseWakesABlockedTcpReceive)
@@ -479,7 +483,7 @@ TEST_F(Sockets, CloseWakesABlockedTcpReceive)
 	EXPECT_EQ(th_close(st, c.fd), 0);
 	auto got = r.wait(2000);
 	ASSERT_TRUE(got.has_value()) << "close must wake it";
-	EXPECT_EQ(*got, -1);
+	EXPECT_EQ(*got, -EBADF);
 	TcpSegment fin = next_out("FIN");
 	EXPECT_TRUE(fin.flags & FIN) << "and the close goes on as usual: " << fin.describe();
 	th_close(st, l);
@@ -492,4 +496,67 @@ TEST_F(Sockets, CloseDropsDatagramsNobodyRead)
 		inject_frame(udp_in(6100, 6841, {i}));
 	EXPECT_EQ(th_close(st, u), 0);
 	// TearDown checks that their packets went back to the pool
+}
+
+// ------------------------------------------------------------------ error codes (api.h)
+
+TEST_F(Sockets, CallsASocketTypeDoesNotHaveSayWhy)
+{
+	uint8_t b[8] = {};
+	int u = th_udp_open(st, 6850);
+	EXPECT_EQ(th_sock_listen(st, u, 0), -EOPNOTSUPP) << "UDP doesn't listen";
+	EXPECT_EQ(th_accept(st, u), -EOPNOTSUPP);
+	EXPECT_EQ(th_sock_connect(st, u, PEER_IP, 80), -EOPNOTSUPP);
+	EXPECT_EQ(th_end_send(st, u), -EOPNOTSUPP);
+
+	int t = th_tcp_socket(st);
+	EXPECT_EQ(th_recv(st, t, b, sizeof b), -ENOTCONN) << "not connected yet";
+	EXPECT_EQ(th_send_once(st, t, b, sizeof b), -ENOTCONN);
+	EXPECT_EQ(th_end_send(st, t), -ENOTCONN);
+
+	int l = listen(7030);
+	PeerConn c = open_passive(l, 7030, 40150);
+	EXPECT_EQ(th_bind(st, c.fd, nullptr, 7031), -EINVAL) << "a connection is bound";
+	EXPECT_EQ(th_sock_listen(st, c.fd, 0), -EINVAL);
+	EXPECT_EQ(th_sock_connect(st, c.fd, PEER_IP, 80), -EISCONN);
+	EXPECT_EQ(th_accept(st, c.fd), -EINVAL) << "a connection isn't listening";
+
+	EXPECT_EQ(th_recv(st, 4242, b, sizeof b), -EBADF);
+	EXPECT_EQ(th_close(st, 4242), -EBADF);
+	for (int fd : {u, t, c.fd, l})
+		th_close(st, fd);
+	drain_out();
+}
+
+TEST_F(Sockets, ResetConnectionReportsConnReset)
+{
+	int l = listen(7032);
+	PeerConn c = open_passive(l, 7032, 40151);
+	peer_send(c, RST | ACK);
+	uint8_t b[8] = {};
+	EXPECT_EQ(th_recv(st, c.fd, b, sizeof b), -ECONNRESET);
+	EXPECT_EQ(th_send_once(st, c.fd, b, sizeof b), -ECONNRESET);
+	th_close(st, c.fd);
+	th_close(st, l);
+}
+
+TEST_F(Sockets, SendAfterEndSendIsBrokenPipe)
+{
+	int l = listen(7033);
+	PeerConn c = open_passive(l, 7033, 40152);
+	ASSERT_EQ(th_end_send(st, c.fd), 0);
+	uint8_t b[8] = {};
+	EXPECT_EQ(th_send_once(st, c.fd, b, sizeof b), -EPIPE);
+	th_close(st, c.fd);
+	th_close(st, l);
+	drain_out();
+}
+
+TEST_F(Sockets, DatagramTooBigForAPacketIsRefusedWhole)
+{
+	int u = th_udp_socket(st);
+	std::vector<uint8_t> big(2000, 0xAB);
+	EXPECT_EQ(udp_send(u, big, PEER_IP, 7777), -EMSGSIZE) << "it used to be cut short silently";
+	EXPECT_TRUE(take_raw_frames().empty());
+	th_close(st, u);
 }

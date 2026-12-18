@@ -9,6 +9,7 @@
 #include "tcp_conn_socket.h"
 #include "tcp_listener_socket.h"
 #include "udp_socket.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,7 +111,7 @@ int create_socket_handle(struct stack *stack, socket_type type, struct socket_ha
 		struct udp_ipv4_socket *sock = create_udp_socket(
 		    type == SOCK_UDP ? mgr->udp_ipv4_sckt_htable : mgr->icmp_ipv4_sckt_htable);
 		if (!sock)
-			return -2; // ALLOCATION FAILURE
+			return -ENOMEM;
 		retain_udp_socket(sock);
 		out->sock = sock;
 		out->ops = type == SOCK_UDP ? &udp_socket_ops : &icmp_socket_ops;
@@ -120,14 +121,15 @@ int create_socket_handle(struct stack *stack, socket_type type, struct socket_ha
 		// a listener object until it connects (see tcp_listener_socket.h)
 		struct tcp_ipv4_listener *listener = create_tcp_listener(stack);
 		if (!listener)
-			return -2; // ALLOCATION FAILURE
+			return -ENOMEM;
 		retain_tcp_listener(listener);
 		out->sock = listener;
 		out->ops = &tcp_listener_ops;
 		return 0;
 	}
+	default:
+		return -EINVAL; // not a socket type
 	}
-	return -2; // NOT A SOCKET TYPE
 }
 
 struct socket_handle create_conn_sock_h(struct tcp_ipv4_conn *conn)

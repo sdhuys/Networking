@@ -93,9 +93,9 @@ static long send_all(int fd, const unsigned char *d, size_t n)
 	size_t done = 0;
 	while (done < n) {
 		struct send_request req = {.data = (unsigned char *)d + done, .len = n - done};
-		int r = send_down(stack, fd, &req);
+		ssize_t r = send_down(stack, fd, &req);
 		if (r <= 0)
-			return r;
+			return (long)r;
 		done += (size_t)r;
 	}
 	return (long)done;

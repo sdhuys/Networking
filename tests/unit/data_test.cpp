@@ -508,7 +508,7 @@ TEST_F(Data, UnansweredRetransmissionsAbortTheConnection)
 	EXPECT_FALSE(exists(c)) << "finding 13: give up after TCP_DATA_TIMEOUTS_MAX timeouts";
 	auto r = reader.wait(2000);
 	ASSERT_TRUE(r.has_value()) << "a reader blocked on an aborted connection must wake up";
-	EXPECT_LT(*r, 0);
+	EXPECT_EQ(*r, -ETIMEDOUT);
 	drain_out();
 }
 
