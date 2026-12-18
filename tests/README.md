@@ -4,7 +4,7 @@ Three levels, from fast and exact to slow and realistic:
 
 | Suite | What it runs | Time | Finds |
 |---|---|---|---|
-| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 260 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
+| `unit_tests` | One stack, no threads, a fake clock. The test plays the remote peer: it builds every frame by hand and checks every frame the stack sends. About 300 tests. | seconds | protocol behaviour, timers, option handling, packet leaks, deadlocks |
 | `system_tests` | Two stacks on their real RX, TX and timer threads, joined by a simulated link that drops, duplicates, delays and reorders frames. 14 tests. | ~30 s | data corruption, stalls under loss, races (with ThreadSanitizer) |
 | `interop` | The stack on `tap0` against the Linux kernel's TCP, optionally with `tc netem` impairments. 14 scenarios. | a few minutes | interoperability with a real, independent TCP |
 
@@ -134,8 +134,8 @@ sudo tests/interop/run_interop.sh build/interop_peer
 ```
 
 `interop_peer` brings the stack up with `stack_create` and `stack_start`, like the file_transfer
-example: tap0 + loopback and a default route via 192.168.100.1. `tap_setup` fails on a kernel booted
-without IPv6, because it can't write `disable_ipv6`.
+example: tap0 + loopback and a default route via 192.168.100.1. On a kernel booted without IPv6,
+`tap_setup` can't write `disable_ipv6` and only logs a warning.
 
 Each scenario creates `tap0` (192.168.100.1, the stack is .2), runs an echo test and checks every
 byte that comes back. In `stack-server` scenarios Linux is the client; in `stack-client` scenarios
