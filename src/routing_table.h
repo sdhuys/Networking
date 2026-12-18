@@ -41,6 +41,7 @@ struct routing_table {
 extern "C" {
 #endif
 
+void destroy_routing_table(struct routing_table *table);
 struct routing_table *create_routing_table(struct nw_interface *interfaces,
 					   size_t if_count,
 					   const struct static_route *statics,

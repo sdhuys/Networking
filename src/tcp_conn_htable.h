@@ -31,6 +31,8 @@ bool remove_from_tcp_conn_hashtable(struct tcp_ipv4_conn_htable *htable,
 				    struct tcp_ipv4_conn *conn);
 uint32_t calc_tcp_conn_hash(struct tcp_ipv4_conn_htable *htable, struct tcp_conn_id *id);
 struct tcp_ipv4_conn_htable *create_tcp_ipv4_conn_htable(size_t size);
+void destroy_tcp_ipv4_conn_htable(struct tcp_ipv4_conn_htable *htable);
+struct tcp_ipv4_conn *pop_any_tcp_conn(struct tcp_ipv4_conn_htable *htable);
 bool is_tcp_conn_match(struct tcp_ipv4_conn *conn, struct tcp_conn_id *id);
 
 #ifdef __cplusplus

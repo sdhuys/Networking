@@ -31,6 +31,7 @@ bool remove_from_tcp_listener_hashtable(struct tcp_ipv4_listener_htable *htable,
 					struct tcp_ipv4_listener *socket);
 uint32_t calc_tcp_listener_hash(uint16_t port, struct tcp_ipv4_listener_htable *htable);
 struct tcp_ipv4_listener_htable *create_tcp_ipv4_listener_htable(size_t size);
+void destroy_tcp_ipv4_listener_htable(struct tcp_ipv4_listener_htable *htable);
 bool tcp_listener_port_used(struct tcp_ipv4_listener_htable *htable, uint16_t port);
 
 #ifdef __cplusplus

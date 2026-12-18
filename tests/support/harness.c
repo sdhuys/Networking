@@ -20,6 +20,7 @@
 #include "socket_manager.h"
 #include "stack.h"
 #include "stack_constructor.h"
+#include "stack_runtime.h"
 #include "stack_tx_worker.h"
 #include "tap.h"
 #include "tcp.h"
@@ -32,6 +33,11 @@
 #include "udp.h"
 
 #include <arpa/inet.h>
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+size_t __sanitizer_get_current_allocated_bytes(void); // the sanitizer runtime's own count
+#else
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -50,6 +56,8 @@ struct th_stack {
 	pthread_mutex_t cap_lock; // capture_fn and the frame order it sees
 	th_capture_fn capture_fn;
 	void *capture_user;
+	struct stack_runtime rt; // the loops' argument (th_start_threads); never stopped
+	bool has_threads;	 // th_start_threads called: the stack can't be destroyed
 };
 
 // RX: record the frame before the stack processes it. Not held across processing, which may send
@@ -106,7 +114,7 @@ static struct th_stack *find_by_iface(const struct nw_interface *nif)
 {
 	size_t n = atomic_load(&registry_count);
 	for (size_t i = 0; i < n; i++)
-		if (&registry[i]->ifaces[0] == nif)
+		if (registry[i] && &registry[i]->ifaces[0] == nif)
 			return registry[i];
 	return NULL;
 }
@@ -135,7 +143,7 @@ static struct th_stack *find_by_lo_iface(const struct nw_interface *nif)
 {
 	size_t n = atomic_load(&registry_count);
 	for (size_t i = 0; i < n; i++)
-		if (&registry[i]->ifaces[1] == nif)
+		if (registry[i] && &registry[i]->ifaces[1] == nif)
 			return registry[i];
 	return NULL;
 }
@@ -225,6 +233,32 @@ th_stack *th_stack_create_gw(
 	}
 	s->stack = st;
 	return s;
+}
+
+void th_stack_destroy(th_stack *s)
+{
+	if (s->has_threads) {
+		fprintf(stderr, "harness: th_stack_destroy on a stack with threads\n");
+		abort();
+	}
+	destruct_stack(s->stack); // may still send (a RST for a socket with unread data)
+	size_t n = atomic_load(&registry_count);
+	for (size_t i = 0; i < n; i++)
+		if (registry[i] == s)
+			registry[i] = NULL;
+	pthread_mutex_destroy(&s->cap_lock);
+	free(s);
+}
+
+// is only exact when running sanitiser build
+// tests can fail on these counts in normal build
+size_t th_heap_in_use(void)
+{
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+	return __sanitizer_get_current_allocated_bytes();
+#else
+	return mallinfo2().uordblks;
+#endif
 }
 
 void th_stack_add_arp(th_stack *s, const char *ip, const uint8_t mac[6])
@@ -342,12 +376,15 @@ static void *rx_thread(void *arg)
 
 void th_start_threads(th_stack *s)
 {
+	s->rt.stack = s->stack;
+	s->rt.stop_fd = -1;
+	s->has_threads = true;
 	pthread_t t;
 	pthread_create(&t, NULL, rx_thread, s);
 	pthread_detach(t);
-	pthread_create(&t, NULL, stack_transmission_loop, s->stack);
+	pthread_create(&t, NULL, stack_transmission_loop, &s->rt);
 	pthread_detach(t);
-	pthread_create(&t, NULL, start_timers_loop, s->stack);
+	pthread_create(&t, NULL, start_timers_loop, &s->rt);
 	pthread_detach(t);
 }
 

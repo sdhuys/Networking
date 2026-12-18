@@ -32,8 +32,10 @@ int main(void)
 	struct stack *stack = stack_create(&cfg);
 	if (!stack)
 		return 1;
-	if (stack_start(stack) < 0)
+	if (stack_start(stack) < 0) {
+		stack_destroy(stack);
 		return 2;
+	}
 
 	pthread_t client, server;
 	pthread_create(&server, NULL, server_thread, stack);
@@ -41,5 +43,6 @@ int main(void)
 	pthread_join(client, NULL);
 	pthread_join(server, NULL);
 	LOG_INFO("app", "done");
+	stack_destroy(stack);
 	return 0;
 }

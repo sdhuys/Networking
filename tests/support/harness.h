@@ -51,6 +51,7 @@ struct th_conn_info {
 // ---- process-wide ----
 void th_global_init(void);    // hash keys + packet pool; safe to call repeatedly
 int th_pool_free_count(void); // packets currently free in the pool (single-threaded use only)
+size_t th_heap_in_use(void);  // bytes the process has allocated and not freed
 
 // ---- stacks ----
 // Creates a stack with the given address on a /24 (e.g. "10.0.0.2") and MAC.
@@ -63,6 +64,9 @@ th_stack *th_stack_create_gw(
 void th_stack_add_arp(th_stack *s, const char *ip, const uint8_t mac[6]); // static neighbour
 const uint8_t *th_stack_mac(th_stack *s);
 struct stack *th_stack_raw(th_stack *s);
+// Frees the stack and everything in it (destruct_stack). Not for a stack with threads, and
+// detach any capture first: closing a socket can still send
+void th_stack_destroy(th_stack *s);
 
 // ---- frame capture (tests/support/capture.hpp writes it to pcap files) ----
 // fn sees every frame the stack sends or receives: ifindex 0 = test0, 1 = loopback; dir 0 =

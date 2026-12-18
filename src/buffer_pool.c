@@ -65,8 +65,9 @@ static void init_allocated_pkt(struct pkt *p)
 	p->meta.if_index = IF_INDEX_UNSET;
 }
 
-// blocks until a packet is free, only for interface reader thread
-struct pkt *allocate_pkt_wait()
+// blocks until a packet is free, only for interface reader thread. stop is checked under the
+// pool lock before each wait, so a stop set before interrupt_pkt_waiters() is never missed
+struct pkt *allocate_pkt_wait(bool (*stop)(void *), void *arg)
 {
 	pthread_mutex_lock(&pool_mutex);
 	if (top_free_index < 0) {
@@ -76,12 +77,26 @@ struct pkt *allocate_pkt_wait()
 				 PKT_BUFF_POOL_SIZE);
 		dry_waits++;
 	}
-	while (top_free_index < 0)
+	while (top_free_index < 0) {
+		if (stop(arg)) {
+			pthread_mutex_unlock(&pool_mutex);
+			return NULL;
+		}
 		pthread_cond_wait(&pool_not_empty, &pool_mutex);
+	}
 	struct pkt *p = free_pkt_stack[top_free_index--];
 	pthread_mutex_unlock(&pool_mutex);
 	init_allocated_pkt(p);
 	return p;
+}
+
+// has to be called when stack is stopped, otherwise it could wait on cond variable forever and stop
+// check never runs
+void interrupt_pkt_waiters(void)
+{
+	pthread_mutex_lock(&pool_mutex);
+	pthread_cond_broadcast(&pool_not_empty);
+	pthread_mutex_unlock(&pool_mutex);
 }
 
 // sets ref_count to 1 (implicit retain)

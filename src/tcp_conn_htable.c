@@ -142,3 +142,34 @@ bool is_tcp_conn_match(struct tcp_ipv4_conn *conn, struct tcp_conn_id *id)
 	       && memcmp(conn->local_addr, id->loc_addr, IPV4_ADDR_LEN) == 0
 	       && memcmp(conn->extern_addr, id->extern_addr, IPV4_ADDR_LEN) == 0;
 }
+
+struct tcp_ipv4_conn *pop_any_tcp_conn(struct tcp_ipv4_conn_htable *htable)
+{
+	for (uint32_t i = 0; i < htable->buckets_amount; i++) {
+		pthread_mutex_lock(&htable->bucket_locks[i]);
+		struct tcp_ipv4_conn_htbl_node *node = htable->buckets[i];
+		if (node) {
+			htable->buckets[i] = node->next;
+			pthread_mutex_unlock(&htable->bucket_locks[i]);
+			struct tcp_ipv4_conn *conn = node->conn;
+			free(node);
+			return conn;
+		}
+		pthread_mutex_unlock(&htable->bucket_locks[i]);
+	}
+	return NULL;
+}
+
+void destroy_tcp_ipv4_conn_htable(struct tcp_ipv4_conn_htable *htable)
+{
+	if (!htable)
+		return;
+	struct tcp_ipv4_conn *conn;
+	while ((conn = pop_any_tcp_conn(htable)) != NULL)
+		release_tcp_conn(conn);
+	for (uint32_t i = 0; i < htable->buckets_amount; i++)
+		pthread_mutex_destroy(&htable->bucket_locks[i]);
+	free(htable->bucket_locks);
+	free(htable->buckets);
+	free(htable);
+}

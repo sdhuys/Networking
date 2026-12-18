@@ -39,7 +39,7 @@ struct nw_interface {
 extern "C" {
 #endif
 
-void read_from_interface(struct nw_layer *if_layer);
+void read_from_interface(struct nw_layer *if_layer, int stop_fd);
 void process_ingress_q_packets(struct nw_layer *interface);
 pkt_result send_up_to_ethernet(struct nw_layer *interface, struct pkt *packet);
 pkt_result gen_interface_transmit(struct nw_layer *interface, struct pkt *packet);

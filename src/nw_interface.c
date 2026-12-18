@@ -9,21 +9,47 @@
 #include <assert.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+static bool fd_readable(void *fd)
+{
+	struct pollfd pfd = {.fd = *(int *)fd, .events = POLLIN};
+	return poll(&pfd, 1, 0) > 0;
+}
+
 // TODO: change to passing actual interface/fd to read from
-void read_from_interface(struct nw_layer *if_layer)
+// Reads the tap (interface 0) into the ingress queue until stop_fd becomes readable
+void read_from_interface(struct nw_layer *if_layer, int stop_fd)
 {
 	struct interface_context *interface_context =
 	    ((struct interface_context *)if_layer->context);
 	int fd = interface_context->interfaces[0].fd;
+	struct pollfd pfds[2] = {{.fd = fd, .events = POLLIN}, {.fd = stop_fd, .events = POLLIN}};
 
 	for (;;) {
-		struct pkt *packet = allocate_pkt_wait();
+		struct pkt *packet = allocate_pkt_wait(fd_readable, &stop_fd);
+		if (!packet)
+			return; // stopped while the pool was empty
+
+		int rc;
+		do {
+			rc = poll(pfds, 2, -1);
+		} while (rc < 0 && errno == EINTR); // EINTR is not a failure, keep polling
+
+		if (rc < 0) {
+			LOG_ERR("tap", "poll: %s", strerror(errno));
+			release_pkt(packet);
+			continue;
+		}
+		if (pfds[1].revents) {
+			release_pkt(packet); // stack stopped, release held buffer and exit
+			return;
+		}
 		ssize_t nread = read(fd, packet->data, MAX_ETH_FRAME_SIZE);
 		if (nread < 0) {
 			LOG_ERR("tap", "read: %s", strerror(errno));

@@ -153,3 +153,22 @@ struct udp_ipv4_sckt_htable *create_udp_ipv4_sckt_htable(size_t size)
 	udp_htable->buckets = buckets;
 	return udp_htable;
 }
+
+void destroy_udp_ipv4_sckt_htable(struct udp_ipv4_sckt_htable *htable)
+{
+	if (!htable)
+		return;
+	for (uint32_t i = 0; i < htable->buckets_amount; i++) {
+		struct udp_ipv4_sckt_htable_node *node = htable->buckets[i];
+		while (node) {
+			struct udp_ipv4_sckt_htable_node *next = node->next;
+			release_udp_socket(node->socket);
+			free(node);
+			node = next;
+		}
+		pthread_mutex_destroy(&htable->bucket_locks[i]);
+	}
+	free(htable->bucket_locks);
+	free(htable->buckets);
+	free(htable);
+}

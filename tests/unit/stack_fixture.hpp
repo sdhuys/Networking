@@ -99,6 +99,22 @@ class StackTest : public ::testing::Test
 		EXPECT_EQ(now, pool_baseline)
 		    << "packet pool: " << (pool_baseline - now)
 		    << " packet(s) not returned (a retain without a matching release)";
+
+		// the test passed: everything it left open must free cleanly
+		if (st)
+			destroy_stack();
+	}
+
+	// Frees the stack (th_stack_destroy). Returns the frames it sent that the test hadn't read
+	std::vector<std::vector<uint8_t>> destroy_stack()
+	{
+		capture.forget_stacks();
+		th_stack_destroy(st);
+		st = nullptr;
+		std::lock_guard<std::mutex> g(out_mu_);
+		std::vector<std::vector<uint8_t>> v(out_.begin(), out_.end());
+		out_.clear();
+		return v;
 	}
 
 	// ---------- running stack code with a deadlock guard ----------

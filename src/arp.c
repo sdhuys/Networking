@@ -33,6 +33,25 @@ struct arp_table *create_arp_table(struct nw_layer *arp, size_t pending_pkt_cap)
 	return table;
 }
 
+void destroy_arp_table(struct arp_table *table)
+{
+	if (!table)
+		return;
+	pthread_mutex_lock(&table->lock);
+	struct arp_table_node *n = table->head;
+	table->head = NULL;
+	pthread_mutex_unlock(&table->lock);
+
+	while (n) {
+		struct arp_table_node *next = n->next;
+		cancel_timer(table->timer_mngr, n->retry_timer); // the armed timer's reference
+		release_arp_tbl_node(n);			 // the table's
+		n = next;
+	}
+	pthread_mutex_destroy(&table->lock);
+	free(table);
+}
+
 struct arp_table_node *create_arp_node(struct arp_table *table, size_t pending_pkt_cap)
 {
 	struct arp_table_node *node = calloc(1, sizeof(*node));

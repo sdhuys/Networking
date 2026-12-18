@@ -154,7 +154,10 @@ if(BUILD_TESTING)
 
   file(GLOB UNIT_TEST_FILES CONFIGURE_DEPENDS tests/unit/*.cpp)
   add_executable(unit_tests EXCLUDE_FROM_ALL
-    ${STACK_SOURCES} ${TEST_SUPPORT_SOURCES} tests/fakes/fake_time.c ${UNIT_TEST_FILES})
+    ${STACK_SOURCES} ${TEST_SUPPORT_SOURCES} tests/fakes/fake_time.c tests/fakes/fake_alloc.c
+    ${UNIT_TEST_FILES})
+  # fake_alloc.c: makes a chosen allocation fail
+  target_link_options(unit_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc)
 
   file(GLOB SYSTEM_TEST_FILES CONFIGURE_DEPENDS tests/system/*.cpp)
   add_executable(system_tests EXCLUDE_FROM_ALL

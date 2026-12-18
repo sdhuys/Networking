@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+
 #define PKT_BUFF_POOL_SIZE 1000
 
 struct pkt;
@@ -10,7 +12,8 @@ extern "C" {
 #endif
 
 struct pkt *allocate_pkt();
-struct pkt *allocate_pkt_wait();
+struct pkt *allocate_pkt_wait(bool (*stop)(void *), void *arg);
+void interrupt_pkt_waiters(void);
 void init_buffer_pool();
 void release_pkt(struct pkt *pkt);
 void retain_pkt(struct pkt *pkt);

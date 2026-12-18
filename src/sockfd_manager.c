@@ -120,3 +120,10 @@ int replace_sock_h(struct sockfd_manager *fd_mgr,
 	pthread_mutex_unlock(&fd_mgr->fds_lock);
 	return 0;
 }
+
+void sockfd_manager_destroy(struct sockfd_manager *fd_mgr)
+{
+	free(fd_mgr->fd_sockets);
+	free(fd_mgr->free_stack);
+	pthread_mutex_destroy(&fd_mgr->fds_lock);
+}

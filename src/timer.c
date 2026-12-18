@@ -215,3 +215,25 @@ bool timer_should_execute(struct timer_manager *mgr, struct timer *timer)
 	pthread_mutex_unlock(&mgr->lock);
 	return execute;
 }
+
+void destroy_timer_manager(struct timer_manager *mgr)
+{
+	if (!mgr)
+		return;
+	for (;;) {
+		pthread_mutex_lock(&mgr->lock);
+		struct heap_node *n = heap_pop(mgr->timer_heap);
+		struct timer *t = n ? CONTAINER_OF(n, struct timer, node) : NULL;
+		if (t)
+			t->expiry_time = 0;
+		pthread_mutex_unlock(&mgr->lock);
+		if (!t)
+			break;
+		if (t->release)
+			t->release(t->args); // may free the owner, and the timer with it
+	}
+	heap_destroy(mgr->timer_heap);
+	close(mgr->event_fd);
+	pthread_mutex_destroy(&mgr->lock);
+	free(mgr);
+}

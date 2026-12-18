@@ -150,3 +150,22 @@ struct tcp_ipv4_listener_htable *create_tcp_ipv4_listener_htable(size_t size)
 	tcp_lstnr_htable->buckets = buckets;
 	return tcp_lstnr_htable;
 }
+
+void destroy_tcp_ipv4_listener_htable(struct tcp_ipv4_listener_htable *htable)
+{
+	if (!htable)
+		return;
+	for (uint32_t i = 0; i < htable->buckets_amount; i++) {
+		struct tcp_ipv4_listener_node *node = htable->buckets[i];
+		while (node) {
+			struct tcp_ipv4_listener_node *next = node->next;
+			release_tcp_listener(node->listener);
+			free(node);
+			node = next;
+		}
+		pthread_mutex_destroy(&htable->bucket_locks[i]);
+	}
+	free(htable->bucket_locks);
+	free(htable->buckets);
+	free(htable);
+}

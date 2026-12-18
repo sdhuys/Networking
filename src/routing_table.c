@@ -150,3 +150,11 @@ bool get_route(struct routing_table *table, ipv4_address_t dest_ip, struct route
 	*route_out = NULL;
 	return false;
 }
+
+void destroy_routing_table(struct routing_table *table)
+{
+	if (!table)
+		return;
+	free(table->routes);
+	free(table);
+}

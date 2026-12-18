@@ -23,10 +23,10 @@ struct stack;
 //	struct stack *s = stack_create(&cfg);
 //	stack_start(s);
 //	... sockets (below) ...
+//	stack_destroy(s);
 //
 // The stack reaches its own subnet directly and everything else through tap_ip, and also
-// gets a loopback interface, 127.0.0.1/8. It can't be stopped: it runs until the process
-// exits.
+// gets a loopback interface, 127.0.0.1/8.
 
 struct stack_config {
 	const char *tap_name;	 // at most 15 characters
@@ -45,8 +45,13 @@ extern "C" {
 // it. Nothing runs yet. NULL on failure, with the reason in the log.
 struct stack *stack_create(const struct stack_config *cfg);
 // Starts the stack's threads: tap reader, ingress, transmit and timers. Call it once.
-// 0, or -1 if a thread couldn't be started.
+// 0, or -1 if a thread couldn't be started (any that did are stopped again: only
+// stack_destroy is left to call).
 int stack_start(struct stack *stack);
+// Stops the stack's threads, closes every socket still open (peers of open connections get a
+// RST), frees the stack and closes the tap, which removes it. Works on a stack that was never
+// started. No other thread may be in a call on this stack, or make one after.
+void stack_destroy(struct stack *stack);
 
 // ---- Sockets ----
 //

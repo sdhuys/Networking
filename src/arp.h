@@ -93,6 +93,7 @@ void remove_arp_tbl_node(struct arp_table_node *n);
 pkt_result add_pkt_to_q(struct arp_table *table, struct arp_table_node *node, struct pkt *p);
 void flush_q(struct nw_layer *self, struct pkt **pkts, size_t count, mac_address_t mac);
 struct arp_table *create_arp_table(struct nw_layer *arp, size_t pending_pkt_cap);
+void destroy_arp_table(struct arp_table *table);
 struct arp_table_node *create_arp_node(struct arp_table *table, size_t pending_pkt_cap);
 void retain_arp_tbl_node(struct arp_table_node *n);
 void release_arp_tbl_node(struct arp_table_node *n);

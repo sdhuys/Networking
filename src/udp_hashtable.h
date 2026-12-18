@@ -29,6 +29,7 @@ bool remove_from_udp_hashtable(struct udp_ipv4_sckt_htable *htable, struct udp_i
 bool udp_port_used(struct udp_ipv4_sckt_htable *htable, uint16_t port);
 uint32_t calc_udp_hash(uint16_t port, struct udp_ipv4_sckt_htable *htable);
 struct udp_ipv4_sckt_htable *create_udp_ipv4_sckt_htable(size_t size);
+void destroy_udp_ipv4_sckt_htable(struct udp_ipv4_sckt_htable *htable);
 
 #ifdef __cplusplus
 }

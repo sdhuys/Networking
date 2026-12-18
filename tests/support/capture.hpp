@@ -66,7 +66,16 @@ class FrameCapture
 	void detach_all()
 	{
 		for (auto &src : sources_)
-			th_set_capture(src->stack, nullptr, nullptr);
+			if (src->stack)
+				th_set_capture(src->stack, nullptr, nullptr);
+	}
+
+	// detaches, and forgets the stacks, which are about to be destroyed. The frames stay
+	void forget_stacks()
+	{
+		detach_all();
+		for (auto &src : sources_)
+			src->stack = nullptr;
 	}
 
 	// at the end of a test: writes the files if it failed or TEST_CAPTURE=always, and says

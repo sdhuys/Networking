@@ -34,6 +34,7 @@ struct timer *create_timer_owned(void (*callback)(void *),
 
 void execute_exp_timers(struct timer_manager *mgr);
 struct timer_manager *create_timer_manager();
+void destroy_timer_manager(struct timer_manager *mgr);
 bool start_timer(struct timer_manager *mgr, struct timer *timer, uint64_t delay_ms);
 bool start_timer_if_idle(struct timer_manager *mgr, struct timer *timer, uint64_t delay_ms);
 void cancel_timer(struct timer_manager *mgr, struct timer *timer);
